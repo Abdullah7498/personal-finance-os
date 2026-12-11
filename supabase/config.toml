@@ -40,5 +40,6 @@ enroll_enabled = false
 verify_enabled = false
 
 [functions.delete-account]
-# Edge Function validates JWT cryptographically via auth.getUser(token) + amr/aal inspection
-verify_jwt = false
+# Standard gateway JWT verification enabled; Edge Function ALSO performs independent
+# ES256 JWKS signature verification + GoTrue live session-revocation check + auth_time/amr/aal policy.
+verify_jwt = true
