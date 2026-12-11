@@ -49,6 +49,13 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
         ],
       },
     ],
+    [
+      'expo-sqlite',
+      {
+        useSQLCipher: true,
+      },
+    ],
+    'expo-secure-store',
     './plugins/withAndroidBackupExclusion',
   ],
   experiments: {

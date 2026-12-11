@@ -1,0 +1,437 @@
+/**
+ * Categories repository (docs/specs/data-model.md §5.4 & §8, sync-protocol.md §11.3).
+ * Enforces deterministic default category IDs, `is_unmodified_seed`, max depth 2,
+ * ledger isolation, and immutability of `kind` once referenced.
+ */
+import { deterministicCategoryId, type Uuid } from '@/core/ids';
+import type { CategoryKind, CategoryRef } from '@/domain/transactions';
+import { ForeignKeyViolationError } from '@/data/db/errors';
+import { tickPersistedHlc, type RepositoryContext } from '@/data/repositories/context';
+import { OutboxRepository } from '@/data/repositories/outboxRepository';
+
+export interface CategoryRecord {
+  readonly id: Uuid;
+  readonly ledgerId: Uuid;
+  readonly name: string;
+  readonly kind: CategoryKind;
+  readonly parentId: Uuid | null;
+  readonly icon: string | null;
+  readonly color: string | null;
+  readonly slug: string | null;
+  readonly isSystem: boolean;
+  readonly isUnmodifiedSeed: boolean;
+  readonly sortKey: string;
+  readonly archivedAt: number | null;
+  readonly deletedAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly version: number;
+}
+
+export interface CreateCategoryInput {
+  readonly id?: Uuid;
+  readonly ledgerId: Uuid;
+  readonly name: string;
+  readonly kind: CategoryKind;
+  readonly parentId?: Uuid | null;
+  readonly icon?: string | null;
+  readonly color?: string | null;
+  readonly slug?: string | null;
+  readonly isSystem?: boolean;
+  readonly sortKey?: string;
+}
+
+export interface DefaultCategorySeed {
+  readonly slug: string;
+  readonly name: string;
+  readonly kind: CategoryKind;
+  readonly color: string;
+  readonly icon: string;
+}
+
+export const DEFAULT_CATEGORY_SEEDS: readonly DefaultCategorySeed[] = [
+  {
+    slug: 'income.salary',
+    name: 'Salary',
+    kind: 'income',
+    color: 'chart.emerald',
+    icon: 'briefcase',
+  },
+  {
+    slug: 'income.freelance',
+    name: 'Freelance',
+    kind: 'income',
+    color: 'chart.teal',
+    icon: 'laptop',
+  },
+  {
+    slug: 'income.other',
+    name: 'Other income',
+    kind: 'income',
+    color: 'chart.other',
+    icon: 'plus-circle',
+  },
+  {
+    slug: 'expense.groceries',
+    name: 'Groceries',
+    kind: 'expense',
+    color: 'chart.amber',
+    icon: 'shopping-cart',
+  },
+  {
+    slug: 'expense.dining',
+    name: 'Dining',
+    kind: 'expense',
+    color: 'chart.rose',
+    icon: 'utensils',
+  },
+  {
+    slug: 'expense.transport',
+    name: 'Transport',
+    kind: 'expense',
+    color: 'chart.teal',
+    icon: 'car',
+  },
+  {
+    slug: 'expense.utilities',
+    name: 'Bills & utilities',
+    kind: 'expense',
+    color: 'chart.azure',
+    icon: 'zap',
+  },
+  { slug: 'expense.housing', name: 'Housing', kind: 'expense', color: 'chart.azure', icon: 'home' },
+  { slug: 'expense.health', name: 'Health', kind: 'expense', color: 'chart.rose', icon: 'heart' },
+  {
+    slug: 'expense.shopping',
+    name: 'Shopping',
+    kind: 'expense',
+    color: 'chart.orchid',
+    icon: 'shopping-bag',
+  },
+  {
+    slug: 'expense.education',
+    name: 'Education',
+    kind: 'expense',
+    color: 'chart.iris',
+    icon: 'book-open',
+  },
+  {
+    slug: 'expense.other',
+    name: 'Other expense',
+    kind: 'expense',
+    color: 'chart.other',
+    icon: 'circle',
+  },
+];
+
+interface RawCategoryRow extends Record<string, unknown> {
+  id: string;
+  ledger_id: string;
+  name: string;
+  kind: string;
+  parent_id: string | null;
+  icon: string | null;
+  color: string | null;
+  slug: string | null;
+  is_system: number;
+  is_unmodified_seed: number;
+  sort_key: string;
+  archived_at: number | null;
+  deleted_at: number | null;
+  created_at: number;
+  updated_at: number;
+  version: number;
+}
+
+function mapCategoryRow(row: RawCategoryRow): CategoryRecord {
+  return Object.freeze({
+    id: row.id as Uuid,
+    ledgerId: row.ledger_id as Uuid,
+    name: row.name,
+    kind: row.kind as CategoryKind,
+    parentId: row.parent_id as Uuid | null,
+    icon: row.icon,
+    color: row.color,
+    slug: row.slug,
+    isSystem: row.is_system === 1,
+    isUnmodifiedSeed: row.is_unmodified_seed === 1,
+    sortKey: row.sort_key,
+    archivedAt: row.archived_at,
+    deletedAt: row.deleted_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    version: row.version,
+  });
+}
+
+function serializeCategoryPayload(cat: CategoryRecord, deviceId: Uuid): Record<string, unknown> {
+  return {
+    id: cat.id,
+    ledger_id: cat.ledgerId,
+    name: cat.name,
+    kind: cat.kind,
+    parent_id: cat.parentId,
+    icon: cat.icon,
+    color: cat.color,
+    slug: cat.slug,
+    is_system: cat.isSystem,
+    sort_key: cat.sortKey,
+    archived_at: cat.archivedAt === null ? null : new Date(cat.archivedAt).toISOString(),
+    deleted_at: cat.deletedAt === null ? null : new Date(cat.deletedAt).toISOString(),
+    created_at: new Date(cat.createdAt).toISOString(),
+    updated_at: new Date(cat.updatedAt).toISOString(),
+    origin_device_id: deviceId,
+  };
+}
+
+export class CategoryRepository {
+  private readonly ctx: RepositoryContext;
+  private readonly outbox: OutboxRepository;
+
+  constructor(ctx: RepositoryContext, outbox?: OutboxRepository) {
+    this.ctx = ctx;
+    this.outbox = outbox ?? new OutboxRepository(ctx);
+  }
+
+  getById(ledgerId: Uuid, categoryId: Uuid): CategoryRecord | null {
+    const row = this.ctx.driver.getFirst<RawCategoryRow>(
+      'SELECT * FROM categories WHERE ledger_id = ? AND id = ? AND deleted_at IS NULL;',
+      [ledgerId, categoryId],
+    );
+    return row ? mapCategoryRow(row) : null;
+  }
+
+  listByLedger(ledgerId: Uuid, options?: { readonly includeArchived?: boolean }): CategoryRecord[] {
+    const includeArchived = options?.includeArchived ?? false;
+    const sql = includeArchived
+      ? 'SELECT * FROM categories WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY sort_key ASC, name ASC;'
+      : 'SELECT * FROM categories WHERE ledger_id = ? AND deleted_at IS NULL AND archived_at IS NULL ORDER BY sort_key ASC, name ASC;';
+    return this.ctx.driver.getAll<RawCategoryRow>(sql, [ledgerId]).map(mapCategoryRow);
+  }
+
+  listCategoryRefs(ledgerId: Uuid): ReadonlyMap<Uuid, CategoryRef> {
+    const cats = this.listByLedger(ledgerId, { includeArchived: true });
+    const map = new Map<Uuid, CategoryRef>();
+    for (const c of cats) {
+      map.set(
+        c.id,
+        Object.freeze({
+          id: c.id,
+          ledgerId: c.ledgerId,
+          kind: c.kind,
+        }),
+      );
+    }
+    return map;
+  }
+
+  seedDefaults(ledgerId: Uuid): CategoryRecord[] {
+    return this.ctx.driver.withImmediateTransaction(() => {
+      const seeded: CategoryRecord[] = [];
+      for (let i = 0; i < DEFAULT_CATEGORY_SEEDS.length; i += 1) {
+        const seed = DEFAULT_CATEGORY_SEEDS[i]!;
+        const id = deterministicCategoryId(ledgerId, seed.slug);
+        const existing = this.getById(ledgerId, id);
+        if (existing) {
+          seeded.push(existing);
+          continue;
+        }
+
+        const now = this.ctx.nowMs();
+        const hlc = tickPersistedHlc(this.ctx);
+        const mutationId = this.ctx.nextUuid();
+        const sortKey = `a${String(i).padStart(2, '0')}`;
+
+        this.ctx.driver.run(
+          `INSERT INTO categories (
+             id, ledger_id, name, kind, parent_id, icon, color, slug,
+             is_system, is_unmodified_seed, sort_key, archived_at, deleted_at,
+             created_at, updated_at, version, field_clock, last_mutation_id, origin_device_id
+           ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 1, 1, ?, NULL, NULL, ?, ?, 0, '{}', ?, ?);`,
+          [
+            id,
+            ledgerId,
+            seed.name,
+            seed.kind,
+            seed.icon,
+            seed.color,
+            seed.slug,
+            sortKey,
+            now,
+            now,
+            mutationId,
+            this.ctx.deviceId,
+          ],
+        );
+
+        const created = this.getById(ledgerId, id)!;
+        this.outbox.enqueue({
+          mutationId,
+          scopeType: 'ledger',
+          scopeId: ledgerId,
+          entity: 'category',
+          entityId: id,
+          op: 'upsert',
+          baseVersion: null,
+          hlc,
+          changedFields: ['name', 'kind', 'icon', 'color', 'slug', 'is_system', 'sort_key'],
+          payload: serializeCategoryPayload(created, this.ctx.deviceId),
+        });
+        seeded.push(created);
+      }
+      return seeded;
+    });
+  }
+
+  create(input: CreateCategoryInput): CategoryRecord {
+    const name = input.name.trim();
+    if (name.length < 1 || name.length > 40) {
+      throw new RangeError('Category name must be 1–40 characters.');
+    }
+
+    return this.ctx.driver.withImmediateTransaction(() => {
+      if (input.parentId) {
+        const parent = this.getById(input.ledgerId, input.parentId);
+        if (!parent) {
+          throw new ForeignKeyViolationError(
+            `Parent category ${input.parentId} not found in ledger ${input.ledgerId}.`,
+          );
+        }
+        if (parent.parentId !== null) {
+          throw new Error('Categories support a maximum hierarchy depth of 2.');
+        }
+        if (parent.kind !== input.kind) {
+          throw new Error(
+            `Child category kind "${input.kind}" must match parent kind "${parent.kind}".`,
+          );
+        }
+      }
+
+      const id =
+        input.id ??
+        (input.slug ? deterministicCategoryId(input.ledgerId, input.slug) : this.ctx.nextUuid());
+      const now = this.ctx.nowMs();
+      const hlc = tickPersistedHlc(this.ctx);
+      const mutationId = this.ctx.nextUuid();
+
+      this.ctx.driver.run(
+        `INSERT INTO categories (
+           id, ledger_id, name, kind, parent_id, icon, color, slug,
+           is_system, is_unmodified_seed, sort_key, archived_at, deleted_at,
+           created_at, updated_at, version, field_clock, last_mutation_id, origin_device_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, 0, '{}', ?, ?);`,
+        [
+          id,
+          input.ledgerId,
+          name,
+          input.kind,
+          input.parentId ?? null,
+          input.icon ?? null,
+          input.color ?? null,
+          input.slug ?? null,
+          input.isSystem ? 1 : 0,
+          input.sortKey ?? 'b0',
+          now,
+          now,
+          mutationId,
+          this.ctx.deviceId,
+        ],
+      );
+
+      const created = this.getById(input.ledgerId, id)!;
+      this.outbox.enqueue({
+        mutationId,
+        scopeType: 'ledger',
+        scopeId: input.ledgerId,
+        entity: 'category',
+        entityId: id,
+        op: 'upsert',
+        baseVersion: null,
+        hlc,
+        changedFields: [
+          'name',
+          'kind',
+          'parent_id',
+          'icon',
+          'color',
+          'slug',
+          'is_system',
+          'sort_key',
+        ],
+        payload: serializeCategoryPayload(created, this.ctx.deviceId),
+      });
+
+      return created;
+    });
+  }
+
+  update(
+    ledgerId: Uuid,
+    categoryId: Uuid,
+    patch: {
+      readonly name?: string;
+      readonly icon?: string | null;
+      readonly color?: string | null;
+      readonly archivedAt?: number | null;
+    },
+  ): CategoryRecord {
+    return this.ctx.driver.withImmediateTransaction(() => {
+      const existing = this.getById(ledgerId, categoryId);
+      if (!existing) {
+        throw new Error(`Category ${categoryId} not found in ledger ${ledgerId}.`);
+      }
+
+      const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+      if (nextName.length < 1 || nextName.length > 40) {
+        throw new RangeError('Category name must be 1–40 characters.');
+      }
+
+      const changedFields: string[] = [];
+      if (patch.name !== undefined) changedFields.push('name');
+      if (patch.icon !== undefined) changedFields.push('icon');
+      if (patch.color !== undefined) changedFields.push('color');
+      if (patch.archivedAt !== undefined) changedFields.push('archived_at');
+      if (changedFields.length === 0) {
+        return existing;
+      }
+
+      const now = this.ctx.nowMs();
+      const hlc = tickPersistedHlc(this.ctx);
+      const mutationId = this.ctx.nextUuid();
+
+      this.ctx.driver.run(
+        `UPDATE categories
+         SET name = ?, icon = ?, color = ?, archived_at = ?, is_unmodified_seed = 0,
+             updated_at = ?, last_mutation_id = ?, origin_device_id = ?
+         WHERE ledger_id = ? AND id = ?;`,
+        [
+          nextName,
+          patch.icon !== undefined ? patch.icon : existing.icon,
+          patch.color !== undefined ? patch.color : existing.color,
+          patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt,
+          now,
+          mutationId,
+          this.ctx.deviceId,
+          ledgerId,
+          categoryId,
+        ],
+      );
+
+      const updated = this.getById(ledgerId, categoryId)!;
+      this.outbox.enqueue({
+        mutationId,
+        scopeType: 'ledger',
+        scopeId: ledgerId,
+        entity: 'category',
+        entityId: categoryId,
+        op: 'upsert',
+        baseVersion: existing.version > 0 ? existing.version : null,
+        hlc,
+        changedFields,
+        payload: serializeCategoryPayload(updated, this.ctx.deviceId),
+      });
+
+      return updated;
+    });
+  }
+}
