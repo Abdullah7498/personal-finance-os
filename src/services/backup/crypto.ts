@@ -6,12 +6,13 @@
  * and `@noble/hashes` (scrypt / argon2id / SHA-256).
  *
  * Security invariants:
- *  - Random 12-byte CSPRNG nonce per encryption (never reused).
- *  - Random 16-byte CSPRNG salt per passphrase backup.
- *  - Versioned header JSON (base64url) bound as AES-256-GCM AAD so any header tamper fails auth.
+ *  - Random 12-byte CSPRNG nonce per encryption (rejects all-zero & in-process duplicates).
+ *  - Random 16-byte CSPRNG salt per passphrase backup (rejects all-zero).
+ *  - Versioned header JSON (base64url) bound as AES-256-GCM AAD; outer envelope restricted to exact keys.
+ *  - Combined KDF memory (<= 128 MiB) and work ceilings prevent mobile OOM / JS-thread DoS.
  *  - Inner SHA-256 checksum verified in constant time after decryption.
- *  - Derived key buffers are zeroized (`fill(0)`) in `finally` blocks immediately after use.
- *  - Raw keys and passphrases are never persisted in plaintext or logged.
+ *  - Derived key buffers, passphrase bytes, and plaintext buffers are zeroized (`fill(0)`) in `finally`.
+ *  - Pure RFC-3629 strict UTF-8 decoder (zero reliance on RN/Hermes `TextDecoder({ fatal: true })`).
  */
 import { gcm } from '@noble/ciphers/aes';
 import { argon2idAsync } from '@noble/hashes/argon2.js';
@@ -38,12 +39,16 @@ import {
   MAX_ARGON2ID_M_KIB,
   MAX_ARGON2ID_P,
   MAX_ARGON2ID_T,
+  MAX_ARGON2ID_WORK_KIB,
+  MAX_KDF_MEMORY_BYTES,
   MAX_SCRYPT_N,
   MAX_SCRYPT_P,
   MAX_SCRYPT_R,
+  MAX_SCRYPT_WORK,
   MIN_ARGON2ID_M_KIB,
   MIN_ARGON2ID_T,
   MIN_SCRYPT_N,
+  MIN_SCRYPT_R,
   PFOS_BACKUP_FORMAT_VERSION,
   PFOS_BACKUP_GCM_TAG_BYTES,
   PFOS_BACKUP_KEY_BYTES,
@@ -64,11 +69,19 @@ import {
   type EncryptBackupOptions,
   type EncryptedBackupResult,
 } from '@/services/backup/types';
-import { validateBackupSnapshot } from '@/services/backup/validation';
+import { assertNoPrototypePollution, validateBackupSnapshot } from '@/services/backup/validation';
 
 const RAW_HEX_KEY_REGEX = /^[0-9a-f]{64}$/i;
 const BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const BASE64_CHUNK_BYTES = 32766; // Divisible by 3 for chunked O(N) encoding on large backups
+const ALLOWED_ENVELOPE_KEYS = new Set(['magic', 'header', 'ciphertext']);
+const MAX_RECENT_NONCES = 1024;
+
+// Bounded process-local ring guarding against broken/stuck CSPRNG returning duplicate AES-GCM nonces.
+const recentGeneratedNonces = new Set<string>();
+const recentNonceQueue: string[] = [];
+
 const BASE64_LOOKUP = (() => {
   const table = new Int16Array(128).fill(-1);
   for (let i = 0; i < BASE64_ALPHABET.length; i += 1) {
@@ -78,24 +91,29 @@ const BASE64_LOOKUP = (() => {
 })();
 
 function encodeBase64Url(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i]!;
-    const hasB1 = i + 1 < bytes.length;
-    const hasB2 = i + 2 < bytes.length;
-    const b1 = hasB1 ? bytes[i + 1]! : 0;
-    const b2 = hasB2 ? bytes[i + 2]! : 0;
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
+    const end = Math.min(offset + BASE64_CHUNK_BYTES, bytes.length);
+    const chars: string[] = [];
+    for (let i = offset; i < end; i += 3) {
+      const b0 = bytes[i]!;
+      const hasB1 = i + 1 < end;
+      const hasB2 = i + 2 < end;
+      const b1 = hasB1 ? bytes[i + 1]! : 0;
+      const b2 = hasB2 ? bytes[i + 2]! : 0;
 
-    out += BASE64_ALPHABET[(b0 >> 2) & 0x3f];
-    out += BASE64_ALPHABET[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0f)];
-    if (hasB1) {
-      out += BASE64_ALPHABET[((b1 & 0x0f) << 2) | ((b2 >> 6) & 0x03)];
+      chars.push(BASE64_ALPHABET[(b0 >> 2) & 0x3f]!);
+      chars.push(BASE64_ALPHABET[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0f)]!);
+      if (hasB1) {
+        chars.push(BASE64_ALPHABET[((b1 & 0x0f) << 2) | ((b2 >> 6) & 0x03)]!);
+      }
+      if (hasB2) {
+        chars.push(BASE64_ALPHABET[b2 & 0x3f]!);
+      }
     }
-    if (hasB2) {
-      out += BASE64_ALPHABET[b2 & 0x3f];
-    }
+    chunks.push(chars.join(''));
   }
-  return out;
+  return chunks.join('');
 }
 
 function decodeBase64Url(input: string, fieldName: string): Uint8Array {
@@ -146,13 +164,76 @@ function decodeBase64Url(input: string, fieldName: string): Uint8Array {
   return out;
 }
 
-function bytesToUtf8(bytes: Uint8Array, errorLabel: string): string {
-  try {
-    const decoder = new TextDecoder('utf-8', { fatal: true });
-    return decoder.decode(bytes);
-  } catch {
-    throw new BackupFormatError(`Invalid UTF-8 encoding in ${errorLabel}.`);
+/**
+ * Pure RFC-3629 strict UTF-8 decoder (identical across Node, Hermes Android, and iOS;
+ * avoids RN/Hermes `TextDecoder({ fatal: true })` portability gaps).
+ */
+function decodeUtf8Strict(bytes: Uint8Array, errorLabel: string): string {
+  const chunks: string[] = [];
+  let codeUnits: number[] = [];
+  const flush = () => {
+    if (codeUnits.length > 0) {
+      chunks.push(String.fromCharCode(...codeUnits));
+      codeUnits = [];
+    }
+  };
+
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i++]!;
+    if (b0 <= 0x7f) {
+      codeUnits.push(b0);
+    } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i >= bytes.length) {
+        throw new BackupFormatError(`Truncated UTF-8 sequence in ${errorLabel}.`);
+      }
+      const b1 = bytes[i++]!;
+      if ((b1 & 0xc0) !== 0x80) {
+        throw new BackupFormatError(`Invalid UTF-8 continuation byte in ${errorLabel}.`);
+      }
+      codeUnits.push(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 1 >= bytes.length) {
+        throw new BackupFormatError(`Truncated UTF-8 sequence in ${errorLabel}.`);
+      }
+      const b1 = bytes[i++]!;
+      const b2 = bytes[i++]!;
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) {
+        throw new BackupFormatError(`Invalid UTF-8 continuation byte in ${errorLabel}.`);
+      }
+      const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      // Reject overlong encodings (< 0x800) and UTF-16 surrogates (0xD800..0xDFFF)
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) {
+        throw new BackupFormatError(`Invalid UTF-8 code point in ${errorLabel}.`);
+      }
+      codeUnits.push(cp);
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 2 >= bytes.length) {
+        throw new BackupFormatError(`Truncated UTF-8 sequence in ${errorLabel}.`);
+      }
+      const b1 = bytes[i++]!;
+      const b2 = bytes[i++]!;
+      const b3 = bytes[i++]!;
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) {
+        throw new BackupFormatError(`Invalid UTF-8 continuation byte in ${errorLabel}.`);
+      }
+      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) {
+        throw new BackupFormatError(`Invalid UTF-8 code point in ${errorLabel}.`);
+      }
+      const adjusted = cp - 0x10000;
+      codeUnits.push(0xd800 | (adjusted >> 10), 0xdc00 | (adjusted & 0x3ff));
+    } else {
+      throw new BackupFormatError(`Invalid UTF-8 lead byte in ${errorLabel}.`);
+    }
+
+    if (codeUnits.length >= 16384) {
+      flush();
+    }
   }
+
+  flush();
+  return chunks.join('');
 }
 
 function constantTimeEqualAscii(a: string, b: string): boolean {
@@ -178,7 +259,6 @@ function parseRawKey(keyInput: Uint8Array | string): Uint8Array {
         'credentials.key',
       );
     }
-    // Return a fresh copy so caller's buffer is never zeroized unexpectedly
     return new Uint8Array(keyInput);
   }
   if (typeof keyInput === 'string') {
@@ -224,7 +304,7 @@ function assertValidKdfHeader(kdf: unknown, keyMode: string): BackupKdfHeader {
       N > MAX_SCRYPT_N ||
       typeof r !== 'number' ||
       !Number.isInteger(r) ||
-      r < 1 ||
+      r < MIN_SCRYPT_R ||
       r > MAX_SCRYPT_R ||
       typeof p !== 'number' ||
       !Number.isInteger(p) ||
@@ -234,6 +314,14 @@ function assertValidKdfHeader(kdf: unknown, keyMode: string): BackupKdfHeader {
       typeof saltBase64 !== 'string'
     ) {
       throw new BackupValidationError('Scrypt KDF parameters are outside allowed security bounds.');
+    }
+    // Enforce combined memory ceiling (128 * r * (N + p + 1) <= 128 MiB) & CPU work cap.
+    const estimatedMemBytes = 128 * r * (N + p + 1);
+    const workUnits = N * r * p;
+    if (estimatedMemBytes > MAX_KDF_MEMORY_BYTES || workUnits > MAX_SCRYPT_WORK) {
+      throw new BackupValidationError(
+        'Scrypt KDF memory or CPU work parameters exceed mobile safety limits.',
+      );
     }
     const saltBytes = decodeBase64Url(saltBase64, 'kdf.saltBase64');
     if (saltBytes.length !== PFOS_BACKUP_SALT_BYTES) {
@@ -261,11 +349,19 @@ function assertValidKdfHeader(kdf: unknown, keyMode: string): BackupKdfHeader {
       !Number.isInteger(p) ||
       p < 1 ||
       p > MAX_ARGON2ID_P ||
+      m < 8 * p ||
       dkLen !== PFOS_BACKUP_KEY_BYTES ||
       typeof saltBase64 !== 'string'
     ) {
       throw new BackupValidationError(
         'Argon2id KDF parameters are outside allowed security bounds.',
+      );
+    }
+    const estimatedMemBytes = m * 1024;
+    const workKib = t * m;
+    if (estimatedMemBytes > MAX_KDF_MEMORY_BYTES || workKib > MAX_ARGON2ID_WORK_KIB) {
+      throw new BackupValidationError(
+        'Argon2id KDF memory or CPU work parameters exceed mobile safety limits.',
       );
     }
     const saltBytes = decodeBase64Url(saltBase64, 'kdf.saltBase64');
@@ -308,6 +404,7 @@ async function deriveKeyForHeader(
         r: header.kdf.r,
         p: header.kdf.p,
         dkLen: PFOS_BACKUP_KEY_BYTES,
+        maxmem: MAX_KDF_MEMORY_BYTES,
       });
     }
     if (header.kdf.algorithm === 'argon2id') {
@@ -317,6 +414,7 @@ async function deriveKeyForHeader(
         m: header.kdf.m,
         p: header.kdf.p,
         dkLen: PFOS_BACKUP_KEY_BYTES,
+        maxmem: MAX_KDF_MEMORY_BYTES,
       });
     }
     throw new BackupUnsupportedVersionError('Unsupported KDF algorithm for passphrase mode.');
@@ -325,12 +423,43 @@ async function deriveKeyForHeader(
   }
 }
 
-function generateSecureBytes(randomBytes: RandomBytesProvider, length: number): Uint8Array {
+function generateSecureBytes(
+  randomBytes: RandomBytesProvider,
+  length: number,
+  label: string,
+): Uint8Array {
   const out = randomBytes(length);
   if (!(out instanceof Uint8Array) || out.length !== length) {
-    throw new BackupValidationError(`CSPRNG returned invalid byte length (expected ${length}).`);
+    throw new BackupValidationError(
+      `CSPRNG returned invalid byte length for ${label} (expected ${length}).`,
+    );
+  }
+  let nonZeroAccumulator = 0;
+  for (let i = 0; i < out.length; i += 1) {
+    nonZeroAccumulator |= out[i]!;
+  }
+  if (nonZeroAccumulator === 0) {
+    throw new BackupValidationError(
+      `CSPRNG returned all-zero buffer for ${label}; refusing insecure cryptographic operation.`,
+    );
   }
   return out;
+}
+
+function registerFreshNonce(nonceBase64: string): void {
+  if (recentGeneratedNonces.has(nonceBase64)) {
+    throw new BackupValidationError(
+      'CSPRNG produced a repeated AES-GCM nonce; aborting encryption to prevent nonce reuse.',
+    );
+  }
+  recentGeneratedNonces.add(nonceBase64);
+  recentNonceQueue.push(nonceBase64);
+  if (recentNonceQueue.length > MAX_RECENT_NONCES) {
+    const oldest = recentNonceQueue.shift();
+    if (oldest !== undefined) {
+      recentGeneratedNonces.delete(oldest);
+    }
+  }
 }
 
 interface ParsedEnvelopeInternal {
@@ -352,7 +481,7 @@ function parseEnvelopeInternal(
     throw new BackupFormatError('Backup file exceeds maximum supported size.');
   }
 
-  const text = bytesToUtf8(bytes, 'backup envelope');
+  const text = decodeUtf8Strict(bytes, 'backup envelope');
   let rawEnvelope: unknown;
   try {
     rawEnvelope = JSON.parse(text);
@@ -360,10 +489,17 @@ function parseEnvelopeInternal(
     throw new BackupFormatError('Backup file is not valid JSON.');
   }
 
+  assertNoPrototypePollution(rawEnvelope, 'envelope');
   if (typeof rawEnvelope !== 'object' || rawEnvelope === null || Array.isArray(rawEnvelope)) {
     throw new BackupFormatError('Backup envelope must be a JSON object.');
   }
   const env = rawEnvelope as Record<string, unknown>;
+  for (const key of Object.keys(env)) {
+    if (!ALLOWED_ENVELOPE_KEYS.has(key)) {
+      throw new BackupFormatError(`Unexpected unauthenticated key "${key}" in backup envelope.`);
+    }
+  }
+
   if (typeof env.magic !== 'string' || !env.magic.startsWith('PFOS_BACKUP_')) {
     throw new BackupFormatError('Unrecognized backup file magic header.');
   }
@@ -378,7 +514,7 @@ function parseEnvelopeInternal(
   }
 
   const headerBytes = decodeBase64Url(env.header, 'envelope.header');
-  const headerText = bytesToUtf8(headerBytes, 'backup header');
+  const headerText = decodeUtf8Strict(headerBytes, 'backup header');
   let rawHeader: unknown;
   try {
     rawHeader = JSON.parse(headerText);
@@ -386,6 +522,7 @@ function parseEnvelopeInternal(
     throw new BackupFormatError('Backup header is not valid JSON.');
   }
 
+  assertNoPrototypePollution(rawHeader, 'header');
   if (typeof rawHeader !== 'object' || rawHeader === null || Array.isArray(rawHeader)) {
     throw new BackupFormatError('Backup header must be a JSON object.');
   }
@@ -430,8 +567,13 @@ function parseEnvelopeInternal(
   if (hdr.keyMode !== 'passphrase' && hdr.keyMode !== 'raw_key') {
     throw new BackupFormatError('Backup header has invalid keyMode.');
   }
-  if (typeof hdr.createdAt !== 'string' || hdr.createdAt.length === 0) {
-    throw new BackupFormatError('Backup header is missing createdAt timestamp.');
+  if (
+    typeof hdr.createdAt !== 'string' ||
+    hdr.createdAt.length === 0 ||
+    hdr.createdAt.length > 64 ||
+    Number.isNaN(Date.parse(hdr.createdAt))
+  ) {
+    throw new BackupFormatError('Backup header has missing or invalid createdAt timestamp.');
   }
   if (typeof hdr.nonceBase64 !== 'string') {
     throw new BackupFormatError('Backup header is missing nonceBase64.');
@@ -506,7 +648,7 @@ export async function encryptBackup(
         'credentials.passphrase',
       );
     }
-    const salt = generateSecureBytes(randomBytes, PFOS_BACKUP_SALT_BYTES);
+    const salt = generateSecureBytes(randomBytes, PFOS_BACKUP_SALT_BYTES, 'salt');
     const saltBase64 = encodeBase64Url(salt);
     const kdfOpt = options?.kdf ?? {
       algorithm: 'scrypt',
@@ -544,17 +686,25 @@ export async function encryptBackup(
     kdfHeader = { algorithm: 'none' };
   }
 
-  const nonce = generateSecureBytes(randomBytes, PFOS_BACKUP_NONCE_BYTES);
+  const nonce = generateSecureBytes(randomBytes, PFOS_BACKUP_NONCE_BYTES, 'nonce');
+  const nonceBase64 = encodeBase64Url(nonce);
+  registerFreshNonce(nonceBase64);
+
+  const createdAt = options?.createdAt ?? new Date().toISOString();
+  if (createdAt.length === 0 || createdAt.length > 64 || Number.isNaN(Date.parse(createdAt))) {
+    throw new BackupValidationError('Invalid backup createdAt timestamp.', 'createdAt');
+  }
+
   const header: BackupHeaderV1 = {
     magic: PFOS_BACKUP_MAGIC,
     formatVersion: PFOS_BACKUP_FORMAT_VERSION,
     schemaVersion: validatedSnapshot.schemaVersion,
-    createdAt: options?.createdAt ?? new Date().toISOString(),
+    createdAt,
     cipher: 'aes-256-gcm',
     compression: 'none',
     keyMode: credentials.mode,
     kdf: kdfHeader,
-    nonceBase64: encodeBase64Url(nonce),
+    nonceBase64,
   };
 
   const headerBase64 = encodeBase64Url(utf8ToBytes(JSON.stringify(header)));
@@ -586,6 +736,10 @@ export async function encryptBackup(
   };
 
   const envelopeBytes = utf8ToBytes(JSON.stringify(envelope));
+  if (envelopeBytes.length > PFOS_BACKUP_MAX_ENVELOPE_BYTES) {
+    throw new BackupValidationError('Encrypted backup exceeds maximum supported envelope size.');
+  }
+
   logger.info('backup.crypto', 'backup_encrypted', {
     formatVersion: header.formatVersion,
     schemaVersion: header.schemaVersion,
@@ -603,18 +757,20 @@ export async function encryptBackup(
 }
 
 /**
- * Decrypts, authenticates, verifies integrity, and validates an encrypted `.pfosbackup` container
- * before returning restore-ready data.
+ * Decrypts, authenticates, verifies integrity, validates, and optionally migrates
+ * an encrypted `.pfosbackup` container before returning restore-ready data.
  */
 export async function decryptBackup(
   bytes: Uint8Array,
   credentials: BackupCredentials,
   options?: DecryptBackupOptions,
 ): Promise<DecryptedBackupResult> {
+  const maxSupportedSchemaVersion =
+    options?.maxSupportedSchemaVersion ?? PFOS_BACKUP_MAX_SUPPORTED_SCHEMA_VERSION;
   const parsed = parseEnvelopeInternal(
     bytes,
     options?.maxEnvelopeBytes ?? PFOS_BACKUP_MAX_ENVELOPE_BYTES,
-    options?.maxSupportedSchemaVersion ?? PFOS_BACKUP_MAX_SUPPORTED_SCHEMA_VERSION,
+    maxSupportedSchemaVersion,
   );
 
   const aadBytes = utf8ToBytes(parsed.rawHeaderBase64);
@@ -630,7 +786,7 @@ export async function decryptBackup(
 
   let innerText: string;
   try {
-    innerText = bytesToUtf8(plaintextBytes, 'decrypted backup payload');
+    innerText = decodeUtf8Strict(plaintextBytes, 'decrypted backup payload');
   } finally {
     plaintextBytes.fill(0);
   }
@@ -642,6 +798,7 @@ export async function decryptBackup(
     throw new BackupIntegrityError('Decrypted backup payload is not valid JSON.');
   }
 
+  assertNoPrototypePollution(innerObj, 'innerPayload');
   if (typeof innerObj !== 'object' || innerObj === null || Array.isArray(innerObj)) {
     throw new BackupIntegrityError('Decrypted backup payload has unexpected structure.');
   }
@@ -670,16 +827,22 @@ export async function decryptBackup(
     throw new BackupIntegrityError('Decrypted backup snapshot JSON is corrupted.');
   }
 
-  const snapshot = validateBackupSnapshot(rawSnapshot);
+  let snapshot = validateBackupSnapshot(rawSnapshot);
   if (snapshot.schemaVersion !== parsed.header.schemaVersion) {
     throw new BackupIntegrityError(
       'Backup header schemaVersion does not match payload schemaVersion.',
     );
   }
 
+  if (options?.migrateSnapshot && snapshot.schemaVersion < maxSupportedSchemaVersion) {
+    snapshot = validateBackupSnapshot(
+      options.migrateSnapshot(snapshot, parsed.header.schemaVersion),
+    );
+  }
+
   logger.info('backup.crypto', 'backup_decrypted', {
     formatVersion: parsed.header.formatVersion,
-    schemaVersion: parsed.header.schemaVersion,
+    schemaVersion: snapshot.schemaVersion,
     keyMode: parsed.header.keyMode,
     accountCount: snapshot.accounts.length,
     transactionCount: snapshot.transactions.length,

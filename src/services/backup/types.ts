@@ -25,19 +25,23 @@ export const PFOS_BACKUP_SALT_BYTES = 16;
 export const PFOS_BACKUP_KEY_BYTES = 32;
 export const PFOS_BACKUP_GCM_TAG_BYTES = 16;
 
-// KDF security bounds (reject both weak downgrade attacks and memory-exhaustion DoS)
-export const MIN_SCRYPT_N = 1024; // 2^10 floor (production default is 2^15)
-export const MAX_SCRYPT_N = 1 << 20; // 2^20 ceiling
+// KDF security bounds (reject both weak downgrade attacks and mobile OOM / CPU-freeze DoS)
+export const MAX_KDF_MEMORY_BYTES = 128 * 1024 * 1024; // 128 MiB hard memory ceiling for mobile Hermes
+export const MIN_SCRYPT_N = 1 << 14; // 16384 (16 MiB floor with r=8, p=1)
+export const MAX_SCRYPT_N = 1 << 18; // 262144 ceiling
 export const DEFAULT_SCRYPT_N = 1 << 15; // 32768 (~32 MiB with r=8, p=1; security-model.md §3)
+export const MIN_SCRYPT_R = 8;
 export const DEFAULT_SCRYPT_R = 8;
 export const DEFAULT_SCRYPT_P = 1;
 export const MAX_SCRYPT_R = 16;
 export const MAX_SCRYPT_P = 4;
+export const MAX_SCRYPT_WORK = 1 << 22; // N * r * p ceiling (~4M block-mix units)
 
-export const MIN_ARGON2ID_T = 1;
-export const MAX_ARGON2ID_T = 16;
-export const MIN_ARGON2ID_M_KIB = 4096; // 4 MiB floor (production default is 32 MiB)
-export const MAX_ARGON2ID_M_KIB = 262144; // 256 MiB ceiling
+export const MIN_ARGON2ID_T = 2;
+export const MAX_ARGON2ID_T = 6;
+export const MIN_ARGON2ID_M_KIB = 16384; // 16 MiB floor
+export const MAX_ARGON2ID_M_KIB = 65536; // 64 MiB ceiling (safe for pure-JS Hermes mobile)
+export const MAX_ARGON2ID_WORK_KIB = 262144; // t * m ceiling
 export const DEFAULT_ARGON2ID_T = 2;
 export const DEFAULT_ARGON2ID_M_KIB = 32768; // 32 MiB
 export const DEFAULT_ARGON2ID_P = 1;
@@ -215,6 +219,15 @@ export interface DecryptBackupOptions {
   readonly maxSupportedSchemaVersion?: number;
   /** Maximum accepted envelope size in bytes. Defaults to 50 MiB. */
   readonly maxEnvelopeBytes?: number;
+  /**
+   * Optional forward-compatible migration hook invoked when a decrypted backup's
+   * `schemaVersion` is older than the caller's target schema version.
+   * Output is always re-validated by `validateBackupSnapshot` before returning.
+   */
+  readonly migrateSnapshot?: (
+    snapshot: BackupSnapshotV1,
+    fromSchemaVersion: number,
+  ) => BackupSnapshotV1;
 }
 
 export interface DecryptedBackupResult {

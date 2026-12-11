@@ -68,7 +68,11 @@ export class BackupValidationError extends BackupError {
 }
 
 export type DestructiveBlockReason =
-  'USER_DECLINED_EXPORT' | 'USER_CANCELLED' | 'EXPORT_FAILED' | 'EXPORT_VERIFICATION_FAILED';
+  | 'USER_DECLINED_EXPORT'
+  | 'USER_CANCELLED'
+  | 'EXPORT_FAILED'
+  | 'EXPORT_VERIFICATION_FAILED'
+  | 'OPERATION_IN_PROGRESS';
 
 export class DestructiveOperationBlockedError extends BackupError {
   readonly reason: DestructiveBlockReason;

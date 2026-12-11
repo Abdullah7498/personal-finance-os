@@ -2,8 +2,13 @@
  * Strict schema & financial-invariant validation for encrypted backup snapshots
  * before encryption and before restore (ADR-0010, ADR-0022).
  */
-import { isCurrencyCode, parseFxRateString, type FxRateSource } from '@/core/currency';
-import { MAX_AMOUNT_MINOR } from '@/core/money';
+import {
+  isCurrencyCode,
+  parseFxRateString,
+  verifyFxSnapshot,
+  type FxRateSource,
+} from '@/core/currency';
+import { createMoney, MAX_AMOUNT_MINOR } from '@/core/money';
 import { isValidIsoLocalDate } from '@/core/time';
 import { BackupValidationError } from '@/services/backup/errors';
 import type {
@@ -14,7 +19,8 @@ import type {
   BackupTransactionRecord,
 } from '@/services/backup/types';
 
-const INTEGER_STRING_REGEX = /^-?\d+$/;
+// Canonical integer strings only: rejects floats, "-0", and leading zeros like "00100".
+const CANONICAL_INTEGER_STRING_REGEX = /^(?:0|-?[1-9]\d*)$/;
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const VALID_ACCOUNT_KINDS = new Set([
@@ -57,7 +63,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function assertNoPrototypePollution(value: unknown, path: string, depth = 0): void {
+export function assertNoPrototypePollution(value: unknown, path: string, depth = 0): void {
   if (depth > 20) {
     throw new BackupValidationError('Backup structure exceeds maximum nesting depth.', path);
   }
@@ -88,10 +94,18 @@ function assertNonEmptyString(value: unknown, path: string, maxLen = 256): strin
   return value;
 }
 
+function assertIsoTimestamp(value: unknown, path: string): string {
+  const str = assertNonEmptyString(value, path, 64);
+  if (Number.isNaN(Date.parse(str))) {
+    throw new BackupValidationError(`Invalid ISO timestamp at ${path}.`, path);
+  }
+  return str;
+}
+
 function assertIntegerMinorString(value: unknown, path: string): string {
-  if (typeof value !== 'string' || !INTEGER_STRING_REGEX.test(value)) {
+  if (typeof value !== 'string' || !CANONICAL_INTEGER_STRING_REGEX.test(value)) {
     throw new BackupValidationError(
-      `Expected exact integer minor-unit string at ${path} (floats are forbidden).`,
+      `Expected canonical integer minor-unit string at ${path} (floats and non-canonical integers are forbidden).`,
       path,
     );
   }
@@ -182,6 +196,8 @@ function validateTransactionLine(
   txType: BackupTransactionRecord['type'],
   txIndex: number,
   lineIndex: number,
+  accountsById: ReadonlyMap<string, BackupAccountRecord>,
+  categoriesById: ReadonlyMap<string, BackupCategoryRecord>,
 ): BackupTransactionLineRecord {
   const path = `transactions[${txIndex}].lines[${lineIndex}]`;
   if (!isPlainRecord(raw)) {
@@ -189,7 +205,12 @@ function validateTransactionLine(
   }
 
   const id = assertNonEmptyString(raw.id, `${path}.id`, 64);
-  if (typeof raw.position !== 'number' || !Number.isInteger(raw.position) || raw.position < 0) {
+  if (
+    typeof raw.position !== 'number' ||
+    !Number.isInteger(raw.position) ||
+    raw.position < 0 ||
+    raw.position >= 50
+  ) {
     throw new BackupValidationError(
       `Invalid line position at ${path}.position.`,
       `${path}.position`,
@@ -199,14 +220,30 @@ function validateTransactionLine(
     throw new BackupValidationError(`Invalid line role at ${path}.role.`, `${path}.role`);
   }
   const accountId = assertNonEmptyString(raw.accountId, `${path}.accountId`, 64);
+  const account = accountsById.get(accountId);
+  if (!account) {
+    throw new BackupValidationError(
+      `Line references unknown accountId at ${path}.accountId.`,
+      `${path}.accountId`,
+    );
+  }
+
   if (raw.categoryId !== null && typeof raw.categoryId !== 'string') {
     throw new BackupValidationError(
       `Invalid categoryId at ${path}.categoryId.`,
       `${path}.categoryId`,
     );
   }
+  if (raw.categoryId !== null && !categoriesById.has(raw.categoryId)) {
+    throw new BackupValidationError(
+      `Line references unknown categoryId at ${path}.categoryId.`,
+      `${path}.categoryId`,
+    );
+  }
+
   const amountMinor = assertIntegerMinorString(raw.amountMinor, `${path}.amountMinor`);
-  if (BigInt(amountMinor) === 0n) {
+  const amountBig = BigInt(amountMinor);
+  if (amountBig === 0n) {
     throw new BackupValidationError(
       `Line amountMinor must be non-zero at ${path}.`,
       `${path}.amountMinor`,
@@ -214,6 +251,12 @@ function validateTransactionLine(
   }
   if (typeof raw.currency !== 'string' || !isCurrencyCode(raw.currency)) {
     throw new BackupValidationError(`Invalid currency at ${path}.currency.`, `${path}.currency`);
+  }
+  if (raw.currency !== account.currency) {
+    throw new BackupValidationError(
+      `Line currency does not match account currency at ${path}.currency.`,
+      `${path}.currency`,
+    );
   }
   if (typeof raw.reportingCurrency !== 'string' || !isCurrencyCode(raw.reportingCurrency)) {
     throw new BackupValidationError(
@@ -267,6 +310,21 @@ function validateTransactionLine(
     `${path}.reportingAmountMinor`,
   );
 
+  // Verify exact rational banker's rounding parity (PF208 equivalent) before restore.
+  const fxValid = verifyFxSnapshot(createMoney(amountBig, raw.currency), {
+    reportingCurrency: raw.reportingCurrency,
+    fxRate: fxRateRaw,
+    fxRateSource: raw.fxRateSource as FxRateSource,
+    fxRateDate: raw.fxRateDate,
+    reportingAmountMinor: BigInt(reportingAmountMinor),
+  });
+  if (!fxValid) {
+    throw new BackupValidationError(
+      `reportingAmountMinor does not match exact half-even FX conversion at ${path}.reportingAmountMinor.`,
+      `${path}.reportingAmountMinor`,
+    );
+  }
+
   return {
     id,
     position: raw.position,
@@ -284,10 +342,143 @@ function validateTransactionLine(
   };
 }
 
+function validateTransactionInvariants(
+  txType: BackupTransactionRecord['type'],
+  lines: readonly BackupTransactionLineRecord[],
+  path: string,
+  categoriesById: ReadonlyMap<string, BackupCategoryRecord>,
+): void {
+  const seenLineIds = new Set<string>();
+  const seenPositions = new Set<number>();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (seenLineIds.has(line.id)) {
+      throw new BackupValidationError(
+        `Duplicate line id at ${path}.lines[${i}].id.`,
+        `${path}.lines`,
+      );
+    }
+    seenLineIds.add(line.id);
+    if (seenPositions.has(line.position)) {
+      throw new BackupValidationError(
+        `Duplicate line position at ${path}.lines[${i}].position.`,
+        `${path}.lines`,
+      );
+    }
+    seenPositions.add(line.position);
+  }
+
+  if (txType === 'income' || txType === 'expense' || txType === 'refund') {
+    const expectedCatKind = txType === 'income' ? 'income' : 'expense';
+    const firstAccountId = lines[0]!.accountId;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      const amt = BigInt(line.amountMinor);
+      if (line.role !== 'primary' && line.role !== 'split') {
+        throw new BackupValidationError(
+          `Invalid role for ${txType} line at ${path}.lines[${i}].`,
+          path,
+        );
+      }
+      if (line.accountId !== firstAccountId) {
+        throw new BackupValidationError(
+          `Mixed accounts in ${txType} transaction at ${path}.`,
+          path,
+        );
+      }
+      if ((txType === 'income' || txType === 'refund') && amt <= 0n) {
+        throw new BackupValidationError(
+          `${txType} line must be positive at ${path}.lines[${i}].`,
+          path,
+        );
+      }
+      if (txType === 'expense' && amt >= 0n) {
+        throw new BackupValidationError(
+          `expense line must be negative at ${path}.lines[${i}].`,
+          path,
+        );
+      }
+      if (line.categoryId === null) {
+        throw new BackupValidationError(
+          `${txType} line requires categoryId at ${path}.lines[${i}].`,
+          path,
+        );
+      }
+      const cat = categoriesById.get(line.categoryId);
+      if (!cat || cat.kind !== expectedCatKind) {
+        throw new BackupValidationError(
+          `Category kind mismatch for ${txType} at ${path}.lines[${i}].`,
+          path,
+        );
+      }
+    }
+    return;
+  }
+
+  if (txType === 'transfer') {
+    if (lines.length !== 2) {
+      throw new BackupValidationError(
+        `Transfer must have exactly 2 lines at ${path}.`,
+        `${path}.lines`,
+      );
+    }
+    const outLine = lines.find((l) => l.role === 'transfer_out');
+    const inLine = lines.find((l) => l.role === 'transfer_in');
+    if (!outLine || !inLine) {
+      throw new BackupValidationError(
+        `Transfer must have one transfer_out and one transfer_in line at ${path}.`,
+        `${path}.lines`,
+      );
+    }
+    if (outLine.accountId === inLine.accountId) {
+      throw new BackupValidationError(`Transfer accounts must differ at ${path}.`, `${path}.lines`);
+    }
+    if (outLine.categoryId !== null || inLine.categoryId !== null) {
+      throw new BackupValidationError(
+        `Transfer lines must not have categories at ${path}.`,
+        `${path}.lines`,
+      );
+    }
+    const outAmt = BigInt(outLine.amountMinor);
+    const inAmt = BigInt(inLine.amountMinor);
+    if (outAmt >= 0n || inAmt <= 0n) {
+      throw new BackupValidationError(`Transfer leg signs invalid at ${path}.`, `${path}.lines`);
+    }
+    if (outLine.currency === inLine.currency) {
+      if (outAmt + inAmt !== 0n) {
+        throw new BackupValidationError(
+          `Same-currency transfer legs must sum to 0 at ${path}.`,
+          `${path}.lines`,
+        );
+      }
+      if (
+        outLine.fxRateSource === 'implied_transfer' ||
+        inLine.fxRateSource === 'implied_transfer'
+      ) {
+        throw new BackupValidationError(
+          `Same-currency transfer legs must not use implied_transfer at ${path}.`,
+          `${path}.lines`,
+        );
+      }
+    }
+    return;
+  }
+
+  // adjustment / opening_balance
+  if (lines.length !== 1 || lines[0]!.role !== 'primary' || lines[0]!.categoryId !== null) {
+    throw new BackupValidationError(
+      `${txType} transaction must have exactly 1 uncategorized primary line at ${path}.`,
+      `${path}.lines`,
+    );
+  }
+}
+
 function validateTransaction(
   raw: unknown,
   index: number,
   ledgerId: string,
+  accountsById: ReadonlyMap<string, BackupAccountRecord>,
+  categoriesById: ReadonlyMap<string, BackupCategoryRecord>,
 ): BackupTransactionRecord {
   const path = `transactions[${index}]`;
   if (!isPlainRecord(raw)) {
@@ -307,7 +498,7 @@ function validateTransaction(
       `${path}.status`,
     );
   }
-  const occurredAt = assertNonEmptyString(raw.occurredAt, `${path}.occurredAt`, 64);
+  const occurredAt = assertIsoTimestamp(raw.occurredAt, `${path}.occurredAt`);
   if (typeof raw.localDate !== 'string' || !isValidIsoLocalDate(raw.localDate)) {
     throw new BackupValidationError(`Invalid localDate at ${path}.localDate.`, `${path}.localDate`);
   }
@@ -328,12 +519,15 @@ function validateTransaction(
     );
   }
   const txType = raw.type as BackupTransactionRecord['type'];
-  const lines = raw.lines.map((line, li) => validateTransactionLine(line, txType, index, li));
+  const lines = raw.lines.map((line, li) =>
+    validateTransactionLine(line, txType, index, li, accountsById, categoriesById),
+  );
+  validateTransactionInvariants(txType, lines, path, categoriesById);
 
   return {
     id,
     ledgerId: txLedgerId,
-    type: raw.type as BackupTransactionRecord['type'],
+    type: txType,
     status: raw.status as BackupTransactionRecord['status'],
     occurredAt,
     localDate: raw.localDate,
@@ -363,7 +557,7 @@ export function validateBackupSnapshot(raw: unknown): BackupSnapshotV1 {
       'snapshotVersion',
     );
   }
-  const exportedAt = assertNonEmptyString(raw.exportedAt, 'exportedAt', 64);
+  const exportedAt = assertIsoTimestamp(raw.exportedAt, 'exportedAt');
   const appVersion = assertNonEmptyString(raw.appVersion, 'appVersion', 40);
   if (
     typeof raw.schemaVersion !== 'number' ||
@@ -418,9 +612,47 @@ export function validateBackupSnapshot(raw: unknown): BackupSnapshotV1 {
     );
   }
 
-  const accounts = raw.accounts.map((a, i) => validateAccount(a, i, ledgerId));
-  const categories = raw.categories.map((c, i) => validateCategory(c, i, ledgerId));
-  const transactions = raw.transactions.map((t, i) => validateTransaction(t, i, ledgerId));
+  const accounts: BackupAccountRecord[] = [];
+  const accountsById = new Map<string, BackupAccountRecord>();
+  for (let i = 0; i < raw.accounts.length; i += 1) {
+    const acc = validateAccount(raw.accounts[i], i, ledgerId);
+    if (accountsById.has(acc.id)) {
+      throw new BackupValidationError(
+        `Duplicate account id at accounts[${i}].id.`,
+        `accounts[${i}].id`,
+      );
+    }
+    accountsById.set(acc.id, acc);
+    accounts.push(acc);
+  }
+
+  const categories: BackupCategoryRecord[] = [];
+  const categoriesById = new Map<string, BackupCategoryRecord>();
+  for (let i = 0; i < raw.categories.length; i += 1) {
+    const cat = validateCategory(raw.categories[i], i, ledgerId);
+    if (categoriesById.has(cat.id)) {
+      throw new BackupValidationError(
+        `Duplicate category id at categories[${i}].id.`,
+        `categories[${i}].id`,
+      );
+    }
+    categoriesById.set(cat.id, cat);
+    categories.push(cat);
+  }
+
+  const transactions: BackupTransactionRecord[] = [];
+  const seenTxIds = new Set<string>();
+  for (let i = 0; i < raw.transactions.length; i += 1) {
+    const tx = validateTransaction(raw.transactions[i], i, ledgerId, accountsById, categoriesById);
+    if (seenTxIds.has(tx.id)) {
+      throw new BackupValidationError(
+        `Duplicate transaction id at transactions[${i}].id.`,
+        `transactions[${i}].id`,
+      );
+    }
+    seenTxIds.add(tx.id);
+    transactions.push(tx);
+  }
 
   let extensions: Readonly<Record<string, unknown>> | undefined;
   if (raw.extensions !== undefined) {

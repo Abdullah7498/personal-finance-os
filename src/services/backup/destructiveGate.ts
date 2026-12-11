@@ -1,14 +1,13 @@
 /**
  * Mandatory destructive-operation export gate (ADR-0022, M4-A §6).
  *
- * Security & data-preservation invariant:
- *   Destructive operations (`replace_local_with_cloud`, `wipe_local_database`,
- *   `delete_cloud_account`, `reset_corrupted_database`) MUST BE BLOCKED if:
- *     1. The user declines the backup export or cancels, OR
- *     2. Encrypted backup creation, persistence, or post-write verification fails.
- *
- * The destructive callback is NEVER invoked unless the encrypted backup completes
- * and passes integrity verification first.
+ * Security & data-preservation invariants:
+ *   1. Single-flight lock: overlapping/concurrent destructive operations are immediately blocked
+ *      (`OPERATION_IN_PROGRESS`) so a double-tap or competing flow can never race a DB wipe.
+ *   2. Explicit consent required: declining export or cancelling blocks execution (0 calls).
+ *   3. Mandatory read-back verification: `persistBackup` receives a defensive copy and MUST
+ *      return independently read-back bytes (rejects aliased buffer references, truncated writes,
+ *      SHA-256 mismatches, and byte-level corruption) before `executeDestructive()` can run.
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -39,8 +38,11 @@ export type ExportConsentDecision = 'export_and_proceed' | 'decline_export' | 'c
 export interface PersistedBackupReceipt {
   readonly location: string;
   readonly bytesWritten: number;
-  /** Optional read-back bytes from storage so the gate can verify integrity on disk. */
-  readonly readBackBytes?: Uint8Array;
+  /**
+   * Mandatory independent read-back bytes loaded from destination storage after flushing.
+   * Must NOT be the same Uint8Array reference passed into `persistBackup`.
+   */
+  readonly readBackBytes: Uint8Array;
 }
 
 export interface DestructiveGateParams<TResult> {
@@ -77,8 +79,22 @@ export type DestructiveGateResult<TResult> =
       readonly message: string;
     };
 
+let activeGateOperation: DestructiveOperationKind | null = null;
+
+function constantTimeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i]! ^ b[i]!;
+  }
+  return diff === 0;
+}
+
 function verifyPersistedBackupBytes(
   expectedBytes: Uint8Array,
+  passedCopy: Uint8Array,
   expectedEnvelopeSha256: string,
   receipt: PersistedBackupReceipt,
 ): boolean {
@@ -86,136 +102,164 @@ function verifyPersistedBackupBytes(
     !receipt ||
     typeof receipt.location !== 'string' ||
     receipt.location.trim().length === 0 ||
-    receipt.bytesWritten !== expectedBytes.length
+    receipt.bytesWritten !== expectedBytes.length ||
+    !(receipt.readBackBytes instanceof Uint8Array)
   ) {
     return false;
   }
 
-  if (receipt.readBackBytes !== undefined) {
-    if (
-      !(receipt.readBackBytes instanceof Uint8Array) ||
-      receipt.readBackBytes.length !== expectedBytes.length
-    ) {
-      return false;
-    }
-    const readBackSha256 = bytesToHex(sha256(receipt.readBackBytes));
-    if (readBackSha256 !== expectedEnvelopeSha256) {
-      return false;
-    }
-    try {
-      inspectBackupEnvelope(receipt.readBackBytes);
-    } catch {
-      return false;
-    }
+  // Reject buffer aliasing: storage adapter must supply freshly read-back bytes, not echo input ref.
+  if (receipt.readBackBytes === passedCopy || receipt.readBackBytes === expectedBytes) {
+    return false;
+  }
+
+  if (receipt.readBackBytes.length !== expectedBytes.length) {
+    return false;
+  }
+
+  const readBackSha256 = bytesToHex(sha256(receipt.readBackBytes));
+  if (readBackSha256 !== expectedEnvelopeSha256) {
+    return false;
+  }
+
+  if (!constantTimeEqualBytes(receipt.readBackBytes, expectedBytes)) {
+    return false;
+  }
+
+  try {
+    inspectBackupEnvelope(receipt.readBackBytes);
+  } catch {
+    return false;
   }
 
   return true;
 }
 
 /**
- * Executes a destructive operation ONLY after explicit user consent and a verified
- * encrypted backup export. Returns a structured blocked verdict instead of proceeding
- * whenever consent is declined/cancelled or backup export/verification fails.
+ * Executes a destructive operation ONLY after acquiring the single-flight destructive gate lock,
+ * obtaining explicit user consent, and completing a verified encrypted backup export with
+ * independent storage read-back verification.
  */
 export async function runWithDestructiveExportGate<TResult>(
   params: DestructiveGateParams<TResult>,
 ): Promise<DestructiveGateResult<TResult>> {
-  let decision: ExportConsentDecision;
-  try {
-    decision = await params.requestExportConsent();
-  } catch {
-    logger.warn('backup.gate', 'consent_prompt_failed', { operation: params.operation });
-    return {
-      executed: false,
-      operation: params.operation,
-      blockedReason: 'USER_CANCELLED',
-      message: 'Destructive operation blocked because backup export confirmation did not complete.',
-    };
-  }
-
-  if (decision === 'decline_export') {
-    logger.info('backup.gate', 'blocked_user_declined_export', { operation: params.operation });
-    return {
-      executed: false,
-      operation: params.operation,
-      blockedReason: 'USER_DECLINED_EXPORT',
-      message:
-        'Destructive operation blocked: an encrypted backup export is required before continuing.',
-    };
-  }
-
-  if (decision !== 'export_and_proceed') {
-    logger.info('backup.gate', 'blocked_user_cancelled', { operation: params.operation });
-    return {
-      executed: false,
-      operation: params.operation,
-      blockedReason: 'USER_CANCELLED',
-      message: 'Destructive operation cancelled by user.',
-    };
-  }
-
-  let encryptedBytes: Uint8Array;
-  let header: BackupHeaderV1;
-  let plaintextSha256: string;
-  let envelopeSha256: string;
-  let receipt: PersistedBackupReceipt;
-
-  try {
-    const snapshot = await params.buildSnapshot();
-    const credentials = await params.getBackupCredentials();
-    const encrypted = await encryptBackup(snapshot, credentials, params.encryptOptions);
-    encryptedBytes = encrypted.bytes;
-    header = encrypted.header;
-    plaintextSha256 = encrypted.plaintextSha256;
-    envelopeSha256 = bytesToHex(sha256(encryptedBytes));
-    receipt = await params.persistBackup(encryptedBytes, header);
-  } catch (err) {
-    const errorCode = err instanceof BackupError ? err.code : 'UNEXPECTED_ERROR';
-    logger.warn('backup.gate', 'blocked_export_failed', {
-      operation: params.operation,
-      errorCode,
+  if (activeGateOperation !== null) {
+    logger.warn('backup.gate', 'blocked_concurrent_operation', {
+      requestedOperation: params.operation,
+      activeOperation: activeGateOperation,
     });
     return {
       executed: false,
       operation: params.operation,
-      blockedReason: 'EXPORT_FAILED',
-      errorCode,
-      message: 'Destructive operation blocked because encrypted backup export failed.',
+      blockedReason: 'OPERATION_IN_PROGRESS',
+      message: 'Another destructive operation is already in progress.',
     };
   }
 
-  if (!verifyPersistedBackupBytes(encryptedBytes, envelopeSha256, receipt)) {
-    logger.warn('backup.gate', 'blocked_export_verification_failed', {
+  activeGateOperation = params.operation;
+  try {
+    let decision: ExportConsentDecision;
+    try {
+      decision = await params.requestExportConsent();
+    } catch {
+      logger.warn('backup.gate', 'consent_prompt_failed', { operation: params.operation });
+      return {
+        executed: false,
+        operation: params.operation,
+        blockedReason: 'USER_CANCELLED',
+        message:
+          'Destructive operation blocked because backup export confirmation did not complete.',
+      };
+    }
+
+    if (decision === 'decline_export') {
+      logger.info('backup.gate', 'blocked_user_declined_export', { operation: params.operation });
+      return {
+        executed: false,
+        operation: params.operation,
+        blockedReason: 'USER_DECLINED_EXPORT',
+        message:
+          'Destructive operation blocked: an encrypted backup export is required before continuing.',
+      };
+    }
+
+    if (decision !== 'export_and_proceed') {
+      logger.info('backup.gate', 'blocked_user_cancelled', { operation: params.operation });
+      return {
+        executed: false,
+        operation: params.operation,
+        blockedReason: 'USER_CANCELLED',
+        message: 'Destructive operation cancelled by user.',
+      };
+    }
+
+    let encryptedBytes: Uint8Array;
+    let passedCopy: Uint8Array;
+    let header: BackupHeaderV1;
+    let plaintextSha256: string;
+    let envelopeSha256: string;
+    let receipt: PersistedBackupReceipt;
+
+    try {
+      const snapshot = await params.buildSnapshot();
+      const credentials = await params.getBackupCredentials();
+      const encrypted = await encryptBackup(snapshot, credentials, params.encryptOptions);
+      encryptedBytes = encrypted.bytes;
+      header = encrypted.header;
+      plaintextSha256 = encrypted.plaintextSha256;
+      envelopeSha256 = bytesToHex(sha256(encryptedBytes));
+      passedCopy = new Uint8Array(encryptedBytes);
+      receipt = await params.persistBackup(passedCopy, header);
+    } catch (err) {
+      const errorCode = err instanceof BackupError ? err.code : 'UNEXPECTED_ERROR';
+      logger.warn('backup.gate', 'blocked_export_failed', {
+        operation: params.operation,
+        errorCode,
+      });
+      return {
+        executed: false,
+        operation: params.operation,
+        blockedReason: 'EXPORT_FAILED',
+        errorCode,
+        message: 'Destructive operation blocked because encrypted backup export failed.',
+      };
+    }
+
+    if (!verifyPersistedBackupBytes(encryptedBytes, passedCopy, envelopeSha256, receipt)) {
+      logger.warn('backup.gate', 'blocked_export_verification_failed', {
+        operation: params.operation,
+      });
+      return {
+        executed: false,
+        operation: params.operation,
+        blockedReason: 'EXPORT_VERIFICATION_FAILED',
+        errorCode: 'BACKUP_INTEGRITY_FAILED',
+        message:
+          'Destructive operation blocked because persisted backup failed post-write verification.',
+      };
+    }
+
+    const result = await params.executeDestructive();
+    logger.info('backup.gate', 'destructive_operation_executed', {
       operation: params.operation,
+      backupByteLength: encryptedBytes.length,
     });
+
     return {
-      executed: false,
+      executed: true,
       operation: params.operation,
-      blockedReason: 'EXPORT_VERIFICATION_FAILED',
-      errorCode: 'BACKUP_INTEGRITY_FAILED',
-      message:
-        'Destructive operation blocked because persisted backup failed post-write verification.',
+      backup: {
+        location: receipt.location,
+        byteLength: encryptedBytes.length,
+        plaintextSha256,
+        envelopeSha256,
+        createdAt: header.createdAt,
+      },
+      result,
     };
+  } finally {
+    activeGateOperation = null;
   }
-
-  const result = await params.executeDestructive();
-  logger.info('backup.gate', 'destructive_operation_executed', {
-    operation: params.operation,
-    backupByteLength: encryptedBytes.length,
-  });
-
-  return {
-    executed: true,
-    operation: params.operation,
-    backup: {
-      location: receipt.location,
-      byteLength: encryptedBytes.length,
-      plaintextSha256,
-      envelopeSha256,
-      createdAt: header.createdAt,
-    },
-    result,
-  };
 }
 
 /**
