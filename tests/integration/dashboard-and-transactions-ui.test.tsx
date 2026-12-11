@@ -103,7 +103,8 @@ describe('M6 Command Center & Transactions UI integration (SQLite-backed)', () =
         expect(screen.getByText('Meezan Bank')).toBeTruthy();
         expect(screen.getByText('JazzCash')).toBeTruthy();
         expect(screen.getByText('USD Savings')).toBeTruthy();
-        expect(screen.getByText('2 transfers excluded')).toBeTruthy();
+        expect(screen.getByText('HBL Visa')).toBeTruthy();
+        expect(screen.getByText('3 transfers excluded')).toBeTruthy();
       });
 
       // Toggle privacy masking
@@ -153,8 +154,8 @@ describe('M6 Command Center & Transactions UI integration (SQLite-backed)', () =
       await fireEvent.press(screen.getByText('Transfers'));
 
       await waitFor(() => {
-        expect(screen.getByText('2 entries')).toBeTruthy();
-        expect(screen.getByText('2 transfers excluded from totals')).toBeTruthy();
+        expect(screen.getByText('3 entries')).toBeTruthy();
+        expect(screen.getByText('3 transfers excluded from totals')).toBeTruthy();
         expect(screen.getByText('Monthly USD reserve transfer')).toBeTruthy();
       });
 

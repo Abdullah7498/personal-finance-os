@@ -182,7 +182,7 @@ export function CommandCenterScreen() {
           <Pressable
             accessibilityRole="button"
             onPress={() =>
-              router.push(hasAccounts ? '/transaction/new?type=transfer' : '/account/new')
+              router.push(snapshot.accounts.length >= 2 ? '/transfer/new' : '/account/new')
             }
             style={({ pressed }) => [
               styles.secondaryPill,
@@ -200,11 +200,11 @@ export function CommandCenterScreen() {
             <Text variant="sectionTitle">Accounts</Text>
             <Pressable
               accessibilityRole="button"
-              onPress={() => router.push('/account/new')}
+              onPress={() => router.push('/(tabs)/accounts')}
               style={styles.textActionBtn}
             >
               <Text variant="subhead" tone="accent">
-                Add account
+                Manage
               </Text>
             </Pressable>
           </View>
@@ -237,9 +237,11 @@ export function CommandCenterScreen() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.accountsRail}
             >
-              {snapshot.accounts.map(({ account, balance, reportingBalance }) => {
+              {snapshot.accounts.map(({ account, balance, reportingBalance, creditCard }) => {
                 const Icon = resolveAccountIcon(account.kind);
-                const balDisplay = formatMoneyForDisplay(balance.totalBalance);
+                const isCreditCard = account.kind === 'credit_card' && creditCard !== null;
+                const displayMoney = isCreditCard ? creditCard.amountOwed : balance.totalBalance;
+                const balDisplay = formatMoneyForDisplay(displayMoney);
                 const isForeign = account.currency !== snapshot.ledger.reportingCurrency;
                 const repFormatted = isForeign
                   ? formatMoneyParts(
@@ -252,23 +254,27 @@ export function CommandCenterScreen() {
                     key={account.id}
                     accessibilityRole="button"
                     accessibilityLabel={`${account.name}, ${formatAccountKindLabel(account.kind)}`}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/(tabs)/activity',
-                        params: { accountId: account.id },
-                      })
-                    }
+                    onPress={() => router.push(`/account/${account.id}`)}
                     style={({ pressed }) => [
                       styles.accountCard,
                       pressed ? styles.accountCardPressed : undefined,
                     ]}
                   >
                     <View style={styles.accountTopRow}>
-                      <View style={styles.accountIconBox}>
-                        <Icon color={colors.accent.primary} size={18} strokeWidth={1.75} />
+                      <View
+                        style={[
+                          styles.accountIconBox,
+                          isCreditCard ? styles.creditCardIconBox : undefined,
+                        ]}
+                      >
+                        <Icon
+                          color={isCreditCard ? colors.semantic.warning : colors.accent.primary}
+                          size={18}
+                          strokeWidth={1.75}
+                        />
                       </View>
-                      <Text variant="caption" tone="tertiary">
-                        {account.currency}
+                      <Text variant="caption" tone={isCreditCard ? 'warning' : 'tertiary'}>
+                        {isCreditCard ? 'Card' : account.currency}
                       </Text>
                     </View>
 
@@ -277,14 +283,20 @@ export function CommandCenterScreen() {
                         {account.name}
                       </Text>
                       <Text variant="caption" tone="tertiary" numberOfLines={1}>
-                        {formatAccountKindLabel(account.kind)}
+                        {isCreditCard
+                          ? creditCard.amountOwed.amountMinor > 0n
+                            ? 'Balance owed'
+                            : 'Paid off'
+                          : formatAccountKindLabel(account.kind)}
                       </Text>
                     </View>
 
                     <View style={styles.accountBalanceWrap}>
                       <MoneyText
                         variant="amountRow"
-                        kind={balDisplay.isNegative ? 'expense' : 'neutral'}
+                        kind={
+                          isCreditCard ? 'neutral' : balDisplay.isNegative ? 'expense' : 'neutral'
+                        }
                         currencyLabel={balDisplay.currencyLabel}
                         majorFormatted={balDisplay.majorFormatted}
                         minorFormatted={balDisplay.minorFormatted}
@@ -632,6 +644,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.surface2,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  creditCardIconBox: {
+    backgroundColor: colors.semantic.warningSubtle,
   },
   accountMeta: {
     gap: 2,

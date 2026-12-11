@@ -53,7 +53,7 @@ function appendKeypadChar(current: string, key: string, maxFractionDigits: numbe
 
 export function AddTransactionScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ type?: string }>();
+  const params = useLocalSearchParams<{ type?: string; accountId?: string }>();
   const { snapshot, createCategorizedTransaction, createTransfer } = useFinance();
 
   const initialMode: EntryMode =
@@ -63,7 +63,11 @@ export function AddTransactionScreen() {
   const [amountInput, setAmountInput] = useState('');
   const [destAmountInput, setDestAmountInput] = useState('');
   const [fxRateInput, setFxRateInput] = useState('');
-  const [accountId, setAccountId] = useState<Uuid | null>(null);
+  const [accountId, setAccountId] = useState<Uuid | null>(
+    typeof params.accountId === 'string' && params.accountId.length > 0
+      ? (params.accountId as Uuid)
+      : null,
+  );
   const [toAccountId, setToAccountId] = useState<Uuid | null>(null);
   const [categoryId, setCategoryId] = useState<Uuid | null>(null);
   const [todayIso] = useState(() => formatUtcDateToIso(Date.now()));

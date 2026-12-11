@@ -27,5 +27,10 @@ export {
   buildUncategorizedTransaction,
 } from './builders';
 export type { BaseTransactionMeta, CategorizedLineDraft } from './builders';
-export { deriveAccountBalances, deriveCashFlowSummary, isTransactionActive } from './ledger';
-export type { CashFlowSummary, DerivedAccountBalance } from './ledger';
+export {
+  deriveAccountBalances,
+  deriveCashFlowSummary,
+  deriveCreditCardSummary,
+  isTransactionActive,
+} from './ledger';
+export type { CashFlowSummary, CreditCardSummary, DerivedAccountBalance } from './ledger';

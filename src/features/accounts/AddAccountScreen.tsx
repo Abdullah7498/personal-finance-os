@@ -2,7 +2,7 @@ import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { X } from 'lucide-react-native';
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { parseFxRateString, type CurrencyCode } from '@/core/currency';
@@ -26,6 +26,19 @@ const ACCOUNT_KINDS: readonly AccountKind[] = [
 
 const POPULAR_CURRENCIES: readonly CurrencyCode[] = ['PKR', 'USD', 'EUR', 'GBP', 'AED', 'SAR'];
 
+function parseOptionalDay(raw: string, label: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (!/^\d{1,2}$/.test(trimmed)) {
+    throw new RangeError(`${label} must be a whole day between 1 and 28.`);
+  }
+  const day = parseInt(trimmed, 10);
+  if (day < 1 || day > 28) {
+    throw new RangeError(`${label} must be between 1 and 28.`);
+  }
+  return day;
+}
+
 export function AddAccountScreen() {
   const router = useRouter();
   const { snapshot, createAccount } = useFinance();
@@ -37,10 +50,17 @@ export function AddAccountScreen() {
   );
   const [institution, setInstitution] = useState('');
   const [openingBalanceText, setOpeningBalanceText] = useState('');
+  const [creditLimitText, setCreditLimitText] = useState('');
+  const [billingDayText, setBillingDayText] = useState('');
+  const [dueDayText, setDueDayText] = useState('');
+  const [includeInNetWorth, setIncludeInNetWorth] = useState(true);
+  const [notes, setNotes] = useState('');
   const [fxRateText, setFxRateText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const reportingCurrency = snapshot?.ledger.reportingCurrency ?? 'PKR';
+  const isCreditCard = kind === 'credit_card';
+  const isLiability = kind === 'credit_card' || kind === 'loan';
   const needsFx = currency !== reportingCurrency && openingBalanceText.trim().length > 0;
 
   const handleSave = () => {
@@ -54,9 +74,41 @@ export function AddAccountScreen() {
     let openingMinor = 0n;
     if (openingBalanceText.trim().length > 0) {
       try {
-        openingMinor = parseMoneyInput(openingBalanceText, currency).amountMinor;
+        const parsed = parseMoneyInput(openingBalanceText, currency);
+        // For credit cards & loans, a positive user-entered "balance owed" is stored as a negative ledger balance.
+        openingMinor =
+          isLiability && parsed.amountMinor > 0n ? -parsed.amountMinor : parsed.amountMinor;
       } catch {
-        setErrorMessage(`Enter a valid ${currency} opening balance.`);
+        setErrorMessage(
+          `Enter a valid ${currency} ${isLiability ? 'balance owed' : 'opening balance'}.`,
+        );
+        return;
+      }
+    }
+
+    let creditLimitMinor: bigint | null = null;
+    let billingCycleDay: number | null = null;
+    let paymentDueDay: number | null = null;
+
+    if (isCreditCard) {
+      if (creditLimitText.trim().length > 0) {
+        try {
+          const parsedLimit = parseMoneyInput(creditLimitText, currency);
+          if (parsedLimit.amountMinor < 0n) {
+            setErrorMessage('Credit limit cannot be negative.');
+            return;
+          }
+          creditLimitMinor = parsedLimit.amountMinor;
+        } catch {
+          setErrorMessage(`Enter a valid ${currency} credit limit.`);
+          return;
+        }
+      }
+      try {
+        billingCycleDay = parseOptionalDay(billingDayText, 'Statement day');
+        paymentDueDay = parseOptionalDay(dueDayText, 'Payment due day');
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Invalid billing schedule day.');
         return;
       }
     }
@@ -76,6 +128,11 @@ export function AddAccountScreen() {
         kind,
         currency,
         institution: institution.trim() || null,
+        includeInNetWorth,
+        creditLimitMinor,
+        billingCycleDay,
+        paymentDueDay,
+        notes: notes.trim() || null,
         openingBalanceMinor: openingMinor,
         fxRateToReporting:
           openingMinor !== 0n && currency !== reportingCurrency ? fxRateText.trim() : undefined,
@@ -121,7 +178,9 @@ export function AddAccountScreen() {
           <TextInput
             value={name}
             onChangeText={setName}
-            placeholder="e.g. Meezan Bank, JazzCash, Cash Wallet"
+            placeholder={
+              isCreditCard ? 'e.g. HBL Visa, Alfalah Platinum' : 'e.g. Meezan Bank, JazzCash'
+            }
             placeholderTextColor={colors.text.tertiary}
             style={styles.textInput}
             autoFocus
@@ -174,9 +233,58 @@ export function AddAccountScreen() {
           </View>
         </View>
 
+        {isCreditCard ? (
+          <>
+            <View style={styles.fieldGroup}>
+              <Text variant="caption" tone="secondary">
+                Credit limit ({currency}, optional)
+              </Text>
+              <TextInput
+                value={creditLimitText}
+                onChangeText={setCreditLimitText}
+                keyboardType="decimal-pad"
+                placeholder="e.g. 150000"
+                placeholderTextColor={colors.text.tertiary}
+                style={styles.textInput}
+              />
+            </View>
+
+            <View style={styles.dayRow}>
+              <View style={styles.dayField}>
+                <Text variant="caption" tone="secondary">
+                  Statement day (1–28)
+                </Text>
+                <TextInput
+                  value={billingDayText}
+                  onChangeText={setBillingDayText}
+                  keyboardType="number-pad"
+                  placeholder="e.g. 5"
+                  placeholderTextColor={colors.text.tertiary}
+                  style={styles.textInput}
+                />
+              </View>
+              <View style={styles.dayField}>
+                <Text variant="caption" tone="secondary">
+                  Payment due day (1–28)
+                </Text>
+                <TextInput
+                  value={dueDayText}
+                  onChangeText={setDueDayText}
+                  keyboardType="number-pad"
+                  placeholder="e.g. 25"
+                  placeholderTextColor={colors.text.tertiary}
+                  style={styles.textInput}
+                />
+              </View>
+            </View>
+          </>
+        ) : null}
+
         <View style={styles.fieldGroup}>
           <Text variant="caption" tone="secondary">
-            Opening balance ({currency}, optional)
+            {isLiability
+              ? `Current balance owed (${currency}, optional)`
+              : `Opening balance (${currency}, optional)`}
           </Text>
           <TextInput
             value={openingBalanceText}
@@ -187,7 +295,9 @@ export function AddAccountScreen() {
             style={styles.textInput}
           />
           <Text variant="caption" tone="tertiary">
-            Opening balances set your starting balance and do not count as monthly income.
+            {isLiability
+              ? 'Entered as a positive debt owed. Reduces net worth without counting as monthly spending.'
+              : 'Opening balances set your starting balance and do not count as monthly income.'}
           </Text>
         </View>
 
@@ -215,6 +325,34 @@ export function AddAccountScreen() {
             value={institution}
             onChangeText={setInstitution}
             placeholder="Bank or provider name"
+            placeholderTextColor={colors.text.tertiary}
+            style={styles.textInput}
+          />
+        </View>
+
+        <View style={styles.switchRow}>
+          <View style={styles.switchLabelWrap}>
+            <Text variant="body">Include in net worth</Text>
+            <Text variant="caption" tone="tertiary">
+              Counts this account in your total balance
+            </Text>
+          </View>
+          <Switch
+            value={includeInNetWorth}
+            onValueChange={setIncludeInNetWorth}
+            trackColor={{ false: colors.bg.surface4, true: colors.accent.subtle }}
+            thumbColor={includeInNetWorth ? colors.accent.primary : colors.text.tertiary}
+          />
+        </View>
+
+        <View style={styles.fieldGroup}>
+          <Text variant="caption" tone="secondary">
+            Notes (optional)
+          </Text>
+          <TextInput
+            value={notes}
+            onChangeText={setNotes}
+            placeholder="Optional notes"
             placeholderTextColor={colors.text.tertiary}
             style={styles.textInput}
           />
@@ -263,6 +401,24 @@ const styles = StyleSheet.create({
   },
   fieldGroup: {
     gap: spacing[2],
+  },
+  dayRow: {
+    flexDirection: 'row',
+    gap: spacing[3],
+  },
+  dayField: {
+    flex: 1,
+    gap: spacing[2],
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[3],
+  },
+  switchLabelWrap: {
+    flex: 1,
+    gap: 2,
   },
   textInput: {
     minHeight: layout.minTouchTarget,

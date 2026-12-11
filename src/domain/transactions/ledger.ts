@@ -41,6 +41,54 @@ export interface CashFlowSummary {
   readonly excludedTransferCount: number;
 }
 
+export interface CreditCardSummary {
+  /** Raw signed ledger balance (negative when debt is owed, positive if overpaid). */
+  readonly balance: Money;
+  /** Strictly non-negative amount currently owed on the card. */
+  readonly amountOwed: Money;
+  /** Strictly non-negative overpayment / credit balance when balance > 0. */
+  readonly creditBalance: Money;
+  readonly creditLimit: Money | null;
+  /** Remaining available credit (creditLimit + balance); may be negative if over limit. */
+  readonly availableCredit: Money | null;
+  /** Whole-percent utilization (0..N) computed in exact bigint math (null if no positive limit). */
+  readonly utilizationPercent: bigint | null;
+  readonly isOverLimit: boolean;
+}
+
+/**
+ * Derives exact bigint credit card liability metrics from a signed account balance
+ * and optional credit limit (ADR-0010, zero floating-point arithmetic).
+ */
+export function deriveCreditCardSummary(
+  balance: Money,
+  creditLimitMinor: bigint | null,
+): CreditCardSummary {
+  const amountOwedMinor = balance.amountMinor < 0n ? -balance.amountMinor : 0n;
+  const creditBalanceMinor = balance.amountMinor > 0n ? balance.amountMinor : 0n;
+  const creditLimit =
+    creditLimitMinor !== null ? createMoney(creditLimitMinor, balance.currency) : null;
+  const availableCredit =
+    creditLimitMinor !== null
+      ? createMoney(creditLimitMinor + balance.amountMinor, balance.currency)
+      : null;
+  const utilizationPercent =
+    creditLimitMinor !== null && creditLimitMinor > 0n
+      ? (amountOwedMinor * 100n) / creditLimitMinor
+      : null;
+  const isOverLimit = creditLimitMinor !== null && amountOwedMinor > creditLimitMinor;
+
+  return Object.freeze({
+    balance,
+    amountOwed: createMoney(amountOwedMinor, balance.currency),
+    creditBalance: createMoney(creditBalanceMinor, balance.currency),
+    creditLimit,
+    availableCredit,
+    utilizationPercent,
+    isOverLimit,
+  });
+}
+
 export function isTransactionActive(tx: TransactionAggregate): boolean {
   return tx.status !== 'void' && tx.deletedAt === null;
 }

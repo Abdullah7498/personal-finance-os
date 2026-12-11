@@ -21,10 +21,14 @@ import type { Uuid } from '@/core/ids';
 import { absBigInt, createMoney, type Money } from '@/core/money';
 import {
   deriveAccountBalances,
+  deriveAccountClass,
   deriveCashFlowSummary,
+  deriveCreditCardSummary,
   isTransactionActive,
+  type AccountClass,
   type AccountKind,
   type CashFlowSummary,
+  type CreditCardSummary,
   type DerivedAccountBalance,
   type TransactionAggregate,
   type TransactionType,
@@ -50,14 +54,18 @@ import {
   type RepositoryContext,
   type StoredTransaction,
   type TransactionRevisionRecord,
+  type UpdateAccountPatch,
 } from '@/data/repositories';
 import { logger } from '@/lib/logger';
 
 export interface AccountWithBalance {
   readonly account: AccountRecord;
+  readonly accountClass: AccountClass;
   readonly balance: DerivedAccountBalance;
   /** Account balance expressed in ledger reporting currency (exact bigint sum of line snapshots). */
   readonly reportingBalance: Money;
+  /** Non-null only for credit_card accounts (derived strictly in bigint domain math). */
+  readonly creditCard: CreditCardSummary | null;
 }
 
 export interface DailyCashFlowBucket {
@@ -76,12 +84,18 @@ export interface CategorySpendItem {
 
 export interface LedgerSnapshot {
   readonly ledger: LedgerRecord;
+  /** Active (non-archived) accounts. */
   readonly accounts: readonly AccountWithBalance[];
+  readonly assetAccounts: readonly AccountWithBalance[];
+  readonly liabilityAccounts: readonly AccountWithBalance[];
+  readonly archivedAccounts: readonly AccountWithBalance[];
   readonly accountsById: ReadonlyMap<Uuid, AccountRecord>;
   readonly categories: readonly CategoryRecord[];
   readonly categoriesById: ReadonlyMap<Uuid, CategoryRecord>;
   readonly transactions: readonly StoredTransaction[];
   readonly netWorth: Money;
+  readonly totalAssets: Money;
+  readonly totalLiabilities: Money;
   readonly currentMonthKey: string;
   readonly thisMonthCashFlow: CashFlowSummary;
   readonly allTimeCashFlow: CashFlowSummary;
@@ -297,9 +311,9 @@ export class LocalFinanceRuntime {
     const accountRefs = [...this.accountRepo.listAccountRefs(this.ledgerId).values()];
     const balancesById = deriveAccountBalances(accountRefs, aggregates);
 
-    // Derive exact reporting-currency value per account from immutable line snapshots.
+    // Derive exact reporting-currency value per account (both active and archived) from immutable line snapshots.
     const reportingMinorByAccount = new Map<Uuid, bigint>();
-    for (const acc of rawAccounts) {
+    for (const acc of allAccountsForRefs) {
       reportingMinorByAccount.set(acc.id, 0n);
     }
     for (const tx of aggregates) {
@@ -316,19 +330,52 @@ export class LocalFinanceRuntime {
       }
     }
 
-    let netWorthMinor = 0n;
-    const accounts: AccountWithBalance[] = rawAccounts.map((account) => {
+    const toAccountWithBalance = (account: AccountRecord): AccountWithBalance => {
       const balance = balancesById.get(account.id)!;
       const repMinor = reportingMinorByAccount.get(account.id) ?? 0n;
-      if (account.includeInNetWorth) {
-        netWorthMinor += repMinor;
-      }
+      const accountClass = deriveAccountClass(account.kind);
+      const creditCard =
+        account.kind === 'credit_card'
+          ? deriveCreditCardSummary(balance.totalBalance, account.creditLimitMinor)
+          : null;
       return Object.freeze({
         account,
+        accountClass,
         balance,
         reportingBalance: createMoney(repMinor, ledger.reportingCurrency),
+        creditCard,
       });
+    };
+
+    let netWorthMinor = 0n;
+    let totalAssetsMinor = 0n;
+    let totalLiabilitiesMinor = 0n;
+
+    const accounts: AccountWithBalance[] = rawAccounts.map((account) => {
+      const item = toAccountWithBalance(account);
+      if (account.includeInNetWorth) {
+        const repMinor = item.reportingBalance.amountMinor;
+        netWorthMinor += repMinor;
+        if (item.accountClass === 'liability') {
+          if (repMinor < 0n) {
+            totalLiabilitiesMinor += -repMinor;
+          } else {
+            totalAssetsMinor += repMinor;
+          }
+        } else if (repMinor >= 0n) {
+          totalAssetsMinor += repMinor;
+        } else {
+          totalLiabilitiesMinor += -repMinor;
+        }
+      }
+      return item;
     });
+
+    const assetAccounts = accounts.filter((a) => a.accountClass === 'asset');
+    const liabilityAccounts = accounts.filter((a) => a.accountClass === 'liability');
+    const archivedAccounts = allAccountsForRefs
+      .filter((a) => a.archivedAt !== null)
+      .map(toAccountWithBalance);
 
     const todayIso = formatUtcDateToIso(this.nowMs());
     const currentMonthKey = todayIso.slice(0, 7);
@@ -368,11 +415,16 @@ export class LocalFinanceRuntime {
     return Object.freeze({
       ledger,
       accounts: Object.freeze(accounts),
+      assetAccounts: Object.freeze(assetAccounts),
+      liabilityAccounts: Object.freeze(liabilityAccounts),
+      archivedAccounts: Object.freeze(archivedAccounts),
       accountsById,
       categories: Object.freeze(categories),
       categoriesById,
       transactions: Object.freeze(transactions),
       netWorth: createMoney(netWorthMinor, ledger.reportingCurrency),
+      totalAssets: createMoney(totalAssetsMinor, ledger.reportingCurrency),
+      totalLiabilities: createMoney(totalLiabilitiesMinor, ledger.reportingCurrency),
       currentMonthKey,
       thisMonthCashFlow,
       allTimeCashFlow,
@@ -388,6 +440,11 @@ export class LocalFinanceRuntime {
     readonly kind: AccountKind;
     readonly currency: CurrencyCode;
     readonly institution?: string | null;
+    readonly includeInNetWorth?: boolean;
+    readonly creditLimitMinor?: bigint | null;
+    readonly billingCycleDay?: number | null;
+    readonly paymentDueDay?: number | null;
+    readonly notes?: string | null;
     readonly openingBalanceMinor?: bigint;
     readonly fxRateToReporting?: string;
     readonly localDate?: string;
@@ -402,7 +459,11 @@ export class LocalFinanceRuntime {
         kind: params.kind,
         currency: params.currency,
         institution: params.institution ?? null,
-        includeInNetWorth: true,
+        includeInNetWorth: params.includeInNetWorth ?? true,
+        creditLimitMinor: params.kind === 'credit_card' ? (params.creditLimitMinor ?? null) : null,
+        billingCycleDay: params.kind === 'credit_card' ? (params.billingCycleDay ?? null) : null,
+        paymentDueDay: params.kind === 'credit_card' ? (params.paymentDueDay ?? null) : null,
+        notes: params.notes ?? null,
       });
 
       const openingMinor = params.openingBalanceMinor ?? 0n;
@@ -433,6 +494,18 @@ export class LocalFinanceRuntime {
 
       return account;
     });
+  }
+
+  updateAccount(accountId: Uuid, patch: UpdateAccountPatch): AccountRecord {
+    return this.accountRepo.update(this.ledgerId, accountId, patch);
+  }
+
+  archiveAccount(accountId: Uuid): AccountRecord {
+    return this.accountRepo.update(this.ledgerId, accountId, { archivedAt: this.nowMs() });
+  }
+
+  unarchiveAccount(accountId: Uuid): AccountRecord {
+    return this.accountRepo.update(this.ledgerId, accountId, { archivedAt: null });
   }
 
   createCategorizedTransaction(params: {
@@ -724,6 +797,18 @@ export class LocalFinanceRuntime {
         localDate: shiftIsoDate(monthStart, -5),
       });
 
+      const hblVisa = this.createAccountWithOpeningBalance({
+        name: 'HBL Visa',
+        kind: 'credit_card',
+        currency: 'PKR',
+        institution: 'Habib Bank',
+        creditLimitMinor: 150_000_00n,
+        billingCycleDay: 5,
+        paymentDueDay: 25,
+        openingBalanceMinor: 0n,
+        localDate: shiftIsoDate(monthStart, -5),
+      });
+
       // Current-month income
       this.createCategorizedTransaction({
         type: 'income',
@@ -836,6 +921,26 @@ export class LocalFinanceRuntime {
         inAmountMinorPositive: 100_00n,
         localDate: clampToCurrentMonth(1),
         description: 'Monthly USD reserve transfer',
+      });
+
+      // Credit card spend (expense increases card liability owed; reduces net worth immediately)
+      this.createCategorizedTransaction({
+        type: 'expense',
+        accountId: hblVisa.id,
+        categoryId: catBySlug.get('expense.shopping')!,
+        amountMinorPositive: 24_500_00n,
+        localDate: clampToCurrentMonth(4),
+        description: 'Laptop accessories',
+        notes: 'Charged on HBL Visa',
+      });
+
+      // Credit card partial payoff (internal Transfer: reduces bank & reduces card debt, NEVER double-counted as expense)
+      this.createTransfer({
+        fromAccountId: meezan.id,
+        toAccountId: hblVisa.id,
+        outAmountMinorPositive: 10_000_00n,
+        localDate: clampToCurrentMonth(1),
+        description: 'HBL Visa card payment',
       });
 
       this.db.driver.run(

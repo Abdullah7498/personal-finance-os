@@ -22,6 +22,8 @@ export interface AccountRecord {
   readonly color: string | null;
   readonly includeInNetWorth: boolean;
   readonly creditLimitMinor: bigint | null;
+  readonly billingCycleDay: number | null;
+  readonly paymentDueDay: number | null;
   readonly sortKey: string;
   readonly notes: string | null;
   readonly archivedAt: number | null;
@@ -42,6 +44,8 @@ export interface CreateAccountInput {
   readonly color?: string | null;
   readonly includeInNetWorth?: boolean;
   readonly creditLimitMinor?: bigint | null;
+  readonly billingCycleDay?: number | null;
+  readonly paymentDueDay?: number | null;
   readonly sortKey?: string;
   readonly notes?: string | null;
 }
@@ -54,6 +58,8 @@ export interface UpdateAccountPatch {
   readonly color?: string | null;
   readonly includeInNetWorth?: boolean;
   readonly creditLimitMinor?: bigint | null;
+  readonly billingCycleDay?: number | null;
+  readonly paymentDueDay?: number | null;
   readonly sortKey?: string;
   readonly notes?: string | null;
   readonly archivedAt?: number | null;
@@ -77,9 +83,70 @@ interface RawAccountRow extends Record<string, unknown> {
   created_at: number;
   updated_at: number;
   version: number;
+  extra: string | null;
+}
+
+function parseAccountExtra(raw: string | null): Record<string, unknown> {
+  if (!raw) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function readOptionalBillingDay(extra: Record<string, unknown>, key: string): number | null {
+  const val = extra[key];
+  if (typeof val === 'number' && Number.isInteger(val) && val >= 1 && val <= 28) {
+    return val;
+  }
+  return null;
+}
+
+function validateBillingDay(
+  kind: AccountKind,
+  label: string,
+  day: number | null | undefined,
+): number | null {
+  if (day === undefined || day === null) {
+    return null;
+  }
+  if (kind !== 'credit_card') {
+    throw new Error(`${label} is only allowed for credit_card accounts.`);
+  }
+  if (!Number.isInteger(day) || day < 1 || day > 28) {
+    throw new RangeError(`${label} must be an integer between 1 and 28.`);
+  }
+  return day;
+}
+
+function buildExtraJson(
+  existingRaw: string | null,
+  billingCycleDay: number | null,
+  paymentDueDay: number | null,
+): string | null {
+  const next: Record<string, unknown> = { ...parseAccountExtra(existingRaw) };
+  if (billingCycleDay === null) {
+    delete next.statement_day;
+  } else {
+    next.statement_day = billingCycleDay;
+  }
+  if (paymentDueDay === null) {
+    delete next.due_day;
+  } else {
+    next.due_day = paymentDueDay;
+  }
+  return Object.keys(next).length > 0 ? JSON.stringify(next) : null;
 }
 
 function mapAccountRow(row: RawAccountRow): AccountRecord {
+  const extra = parseAccountExtra(row.extra);
   return Object.freeze({
     id: row.id as Uuid,
     ledgerId: row.ledger_id as Uuid,
@@ -92,6 +159,8 @@ function mapAccountRow(row: RawAccountRow): AccountRecord {
     includeInNetWorth: row.include_in_net_worth === 1,
     creditLimitMinor:
       row.credit_limit_minor === null ? null : sqliteIntToMinorUnits(row.credit_limit_minor),
+    billingCycleDay: readOptionalBillingDay(extra, 'statement_day'),
+    paymentDueDay: readOptionalBillingDay(extra, 'due_day'),
     sortKey: row.sort_key,
     notes: row.notes,
     archivedAt: row.archived_at,
@@ -115,6 +184,8 @@ function serializeAccountPayload(acc: AccountRecord, deviceId: Uuid): Record<str
     include_in_net_worth: acc.includeInNetWorth,
     credit_limit_minor:
       acc.creditLimitMinor === null ? null : serializeMinorUnits(acc.creditLimitMinor),
+    billing_cycle_day: acc.billingCycleDay,
+    payment_due_day: acc.paymentDueDay,
     sort_key: acc.sortKey,
     notes: acc.notes,
     archived_at: acc.archivedAt === null ? null : new Date(acc.archivedAt).toISOString(),
@@ -182,6 +253,13 @@ export class AccountRepository {
         throw new RangeError('creditLimitMinor must be non-negative.');
       }
     }
+    const billingCycleDay = validateBillingDay(
+      input.kind,
+      'billingCycleDay',
+      input.billingCycleDay,
+    );
+    const paymentDueDay = validateBillingDay(input.kind, 'paymentDueDay', input.paymentDueDay);
+    const extraJson = buildExtraJson(null, billingCycleDay, paymentDueDay);
 
     return this.ctx.driver.withImmediateTransaction(() => {
       const id = input.id ?? this.ctx.nextUuid();
@@ -197,8 +275,8 @@ export class AccountRepository {
         `INSERT INTO accounts (
            id, ledger_id, name, kind, currency_code, institution, icon, color,
            include_in_net_worth, credit_limit_minor, sort_key, notes,
-           archived_at, deleted_at, created_at, updated_at, version, field_clock, last_mutation_id, origin_device_id
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 0, '{}', ?, ?);`,
+           archived_at, deleted_at, created_at, updated_at, version, field_clock, last_mutation_id, origin_device_id, extra
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 0, '{}', ?, ?, ?);`,
         [
           id,
           input.ledgerId,
@@ -216,6 +294,7 @@ export class AccountRepository {
           now,
           mutationId,
           this.ctx.deviceId,
+          extraJson,
         ],
       );
 
@@ -286,6 +365,24 @@ export class AccountRepository {
           throw new RangeError('creditLimitMinor must be non-negative.');
         }
       }
+      const nextBillingCycleDay =
+        patch.billingCycleDay !== undefined
+          ? validateBillingDay(existing.kind, 'billingCycleDay', patch.billingCycleDay)
+          : existing.billingCycleDay;
+      const nextPaymentDueDay =
+        patch.paymentDueDay !== undefined
+          ? validateBillingDay(existing.kind, 'paymentDueDay', patch.paymentDueDay)
+          : existing.paymentDueDay;
+      const existingRawExtra =
+        this.ctx.driver.getFirst<{ extra: string | null }>(
+          'SELECT extra FROM accounts WHERE ledger_id = ? AND id = ?;',
+          [ledgerId, accountId],
+        )?.extra ?? null;
+      const nextExtraJson = buildExtraJson(
+        existingRawExtra,
+        nextBillingCycleDay,
+        nextPaymentDueDay,
+      );
       const now = this.ctx.nowMs();
       const hlc = tickPersistedHlc(this.ctx);
       const mutationId = this.ctx.nextUuid();
@@ -298,6 +395,8 @@ export class AccountRepository {
       if (patch.color !== undefined) changedFields.push('color');
       if (patch.includeInNetWorth !== undefined) changedFields.push('include_in_net_worth');
       if (patch.creditLimitMinor !== undefined) changedFields.push('credit_limit_minor');
+      if (patch.billingCycleDay !== undefined) changedFields.push('billing_cycle_day');
+      if (patch.paymentDueDay !== undefined) changedFields.push('payment_due_day');
       if (patch.sortKey !== undefined) changedFields.push('sort_key');
       if (patch.notes !== undefined) changedFields.push('notes');
       if (patch.archivedAt !== undefined) changedFields.push('archived_at');
@@ -310,7 +409,7 @@ export class AccountRepository {
         `UPDATE accounts
          SET name = ?, currency_code = ?, institution = ?, icon = ?, color = ?,
              include_in_net_worth = ?, credit_limit_minor = ?, sort_key = ?, notes = ?,
-             archived_at = ?, updated_at = ?, last_mutation_id = ?, origin_device_id = ?
+             archived_at = ?, updated_at = ?, last_mutation_id = ?, origin_device_id = ?, extra = ?
          WHERE ledger_id = ? AND id = ?;`,
         [
           nextName,
@@ -326,6 +425,7 @@ export class AccountRepository {
           now,
           mutationId,
           this.ctx.deviceId,
+          nextExtraJson,
           ledgerId,
           accountId,
         ],

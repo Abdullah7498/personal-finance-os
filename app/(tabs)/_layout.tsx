@@ -1,5 +1,5 @@
 import { Tabs } from 'expo-router';
-import { ArrowUpDown, LayoutDashboard } from 'lucide-react-native';
+import { ArrowUpDown, LayoutDashboard, Wallet } from 'lucide-react-native';
 import React from 'react';
 import { StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -37,6 +37,13 @@ export default function TabsLayout() {
           tabBarIcon: ({ color, size }) => (
             <LayoutDashboard color={color} size={size} strokeWidth={1.75} />
           ),
+        }}
+      />
+      <Tabs.Screen
+        name="accounts"
+        options={{
+          title: 'Accounts',
+          tabBarIcon: ({ color, size }) => <Wallet color={color} size={size} strokeWidth={1.75} />,
         }}
       />
       <Tabs.Screen

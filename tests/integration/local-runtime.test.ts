@@ -73,28 +73,37 @@ describe('M6 LocalFinanceRuntime (SQLite-backed balances, cash flow, and demo se
     try {
       const snap = runtime.seedDemoData();
       expect(snap.demoDataLoaded).toBe(true);
-      expect(snap.accounts).toHaveLength(4);
+      expect(snap.accounts).toHaveLength(5);
+      expect(snap.assetAccounts).toHaveLength(4);
+      expect(snap.liabilityAccounts).toHaveLength(1);
 
       // Income = 215,000 + 42,500 = 257,500 PKR (opening balances and transfers NEVER counted!)
       expect(snap.thisMonthCashFlow.totalIncome.amountMinor).toBe(257_500_00n);
 
-      // Expenses = 55,000 + 14,650 + 11,480 + 4,800 + 9,200 - 2,200 (refund) + 3,650 + 2,450 = 99,030 PKR
-      expect(snap.thisMonthCashFlow.totalExpense.amountMinor).toBe(99_030_00n);
+      // Expenses = 55,000 + 14,650 + 11,480 + 4,800 + 9,200 - 2,200 (refund) + 3,650 + 2,450 + 24,500 (HBL Visa) = 123,530 PKR
+      // Note: Rs 10,000 HBL Visa payoff transfer is NOT double-counted as an expense!
+      expect(snap.thisMonthCashFlow.totalExpense.amountMinor).toBe(123_530_00n);
 
-      // Net cash flow = 257,500 - 99,030 = +158,470 PKR
-      expect(snap.thisMonthCashFlow.netCashFlow.amountMinor).toBe(158_470_00n);
+      // Net cash flow = 257,500 - 123,530 = +133,970 PKR
+      expect(snap.thisMonthCashFlow.netCashFlow.amountMinor).toBe(133_970_00n);
 
-      // Both transfers (PKR->PKR and PKR->USD) explicitly excluded from cash flow!
-      expect(snap.thisMonthCashFlow.excludedTransferCount).toBe(2);
+      // All 3 transfers (PKR->PKR, PKR->USD, and Bank->CreditCard payoff) explicitly excluded!
+      expect(snap.thisMonthCashFlow.excludedTransferCount).toBe(3);
 
       // USD Savings balance: $350 opening + $100 transfer = $450.00 (45000 cents)
       const usdAcc = snap.accounts.find((a) => a.account.currency === 'USD');
       expect(usdAcc).toBeDefined();
       expect(usdAcc!.balance.totalBalance.amountMinor).toBe(450_00n);
 
-      // Total net worth = opening balances (245,000 + 18,500 + 14,200 + 350*279.5=97,825 = 375,525) + net cash flow (158,470) = 533,995 PKR
-      // Notice: both PKR->PKR and PKR->USD transfers are net-zero in reporting currency!
-      expect(snap.netWorth.amountMinor).toBe(533_995_00n);
+      // HBL Visa credit card: Rs 24,500 spend - Rs 10,000 payment = Rs 14,500 owed; Rs 135,500 available
+      const visaAcc = snap.liabilityAccounts.find((a) => a.account.name === 'HBL Visa');
+      expect(visaAcc).toBeDefined();
+      expect(visaAcc!.creditCard!.amountOwed.amountMinor).toBe(14_500_00n);
+      expect(visaAcc!.creditCard!.availableCredit!.amountMinor).toBe(135_500_00n);
+
+      // Total net worth = opening balances (375,525) + net cash flow (133,970) = 509,495 PKR
+      expect(snap.netWorth.amountMinor).toBe(509_495_00n);
+      expect(snap.totalLiabilities.amountMinor).toBe(14_500_00n);
     } finally {
       cleanup();
     }

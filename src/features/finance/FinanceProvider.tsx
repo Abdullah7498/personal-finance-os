@@ -26,6 +26,7 @@ import type {
   AccountRecord,
   StoredTransaction,
   TransactionRevisionRecord,
+  UpdateAccountPatch,
 } from '@/data/repositories';
 import { logger } from '@/lib/logger';
 import {
@@ -39,6 +40,11 @@ export interface CreateAccountParams {
   readonly kind: AccountKind;
   readonly currency: CurrencyCode;
   readonly institution?: string | null;
+  readonly includeInNetWorth?: boolean;
+  readonly creditLimitMinor?: bigint | null;
+  readonly billingCycleDay?: number | null;
+  readonly paymentDueDay?: number | null;
+  readonly notes?: string | null;
   readonly openingBalanceMinor?: bigint;
   readonly fxRateToReporting?: string;
 }
@@ -83,6 +89,9 @@ export interface FinanceContextValue {
   readonly retryOpen: () => void;
   readonly loadDemoData: () => void;
   readonly createAccount: (params: CreateAccountParams) => AccountRecord;
+  readonly updateAccount: (accountId: Uuid, patch: UpdateAccountPatch) => AccountRecord;
+  readonly archiveAccount: (accountId: Uuid) => AccountRecord;
+  readonly unarchiveAccount: (accountId: Uuid) => AccountRecord;
   readonly createCategorizedTransaction: (params: CreateCategorizedTxParams) => StoredTransaction;
   readonly createTransfer: (params: CreateTransferTxParams) => StoredTransaction;
   readonly updateTransaction: (
@@ -203,6 +212,36 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
     [requireRuntime],
   );
 
+  const updateAccount = useCallback(
+    (accountId: Uuid, patch: UpdateAccountPatch): AccountRecord => {
+      const rt = requireRuntime();
+      const updated = rt.updateAccount(accountId, patch);
+      setSnapshot(rt.getSnapshot());
+      return updated;
+    },
+    [requireRuntime],
+  );
+
+  const archiveAccount = useCallback(
+    (accountId: Uuid): AccountRecord => {
+      const rt = requireRuntime();
+      const updated = rt.archiveAccount(accountId);
+      setSnapshot(rt.getSnapshot());
+      return updated;
+    },
+    [requireRuntime],
+  );
+
+  const unarchiveAccount = useCallback(
+    (accountId: Uuid): AccountRecord => {
+      const rt = requireRuntime();
+      const updated = rt.unarchiveAccount(accountId);
+      setSnapshot(rt.getSnapshot());
+      return updated;
+    },
+    [requireRuntime],
+  );
+
   const createCategorizedTransaction = useCallback(
     (params: CreateCategorizedTxParams): StoredTransaction => {
       const rt = requireRuntime();
@@ -282,6 +321,9 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
       retryOpen,
       loadDemoData,
       createAccount,
+      updateAccount,
+      archiveAccount,
+      unarchiveAccount,
       createCategorizedTransaction,
       createTransfer,
       updateTransaction,
@@ -300,6 +342,9 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
       retryOpen,
       loadDemoData,
       createAccount,
+      updateAccount,
+      archiveAccount,
+      unarchiveAccount,
       createCategorizedTransaction,
       createTransfer,
       updateTransaction,
