@@ -134,8 +134,8 @@ export function sumMoney(items: readonly Money[], currency: CurrencyCode): Money
     if (item.currency !== validCurrency) {
       throw new CurrencyMismatchError(validCurrency, item.currency);
     }
+    assertWithinMoneyBounds(item.amountMinor);
     total += item.amountMinor;
-    assertWithinMoneyBounds(total);
   }
   return createMoney(total, validCurrency);
 }
@@ -208,6 +208,17 @@ export function parseMoneyInput(rawInput: string, currency: CurrencyCode): Money
     throw new MoneyParseError(rawInput, 'commas are not allowed in fractional part');
   }
 
+  if (rawMajor.includes(',')) {
+    const validIntlGroup = /^\d{1,3}(,\d{3})+$/.test(rawMajor);
+    const validSouthAsianGroup = /^\d{1,2}(,\d{2})*,\d{3}$/.test(rawMajor);
+    if (!validIntlGroup && !validSouthAsianGroup) {
+      throw new MoneyParseError(
+        rawInput,
+        'malformed comma grouping (use dot for decimals and valid thousands grouping)',
+      );
+    }
+  }
+
   const cleanMajor = rawMajor.replace(/,/g, '');
   if (!/^\d*$/.test(cleanMajor)) {
     throw new MoneyParseError(rawInput, 'non-digit characters in integer part');
@@ -222,10 +233,10 @@ export function parseMoneyInput(rawInput: string, currency: CurrencyCode): Money
   }
 
   const minorDigits = rawMinor ?? '';
-  if (minorUnit === 0 && minorDigits.length > 0) {
+  if (minorUnit === 0 && rawMinor !== undefined) {
     throw new MoneyParseError(
       rawInput,
-      `${validCurrency} has 0 minor digits and cannot accept fractional input`,
+      `${validCurrency} has 0 minor digits and cannot accept a decimal point`,
     );
   }
 
@@ -335,7 +346,7 @@ export function serializeMinorUnits(amountMinor: bigint): string {
 }
 
 export function deserializeMinorUnits(raw: string): bigint {
-  if (typeof raw !== 'string' || !/^-?(0|[1-9]\d*)$/.test(raw)) {
+  if (typeof raw !== 'string' || !/^(0|-?[1-9]\d*)$/.test(raw)) {
     throw new MoneyParseError(String(raw), 'expected canonical integer string for minor units');
   }
   const value = BigInt(raw);

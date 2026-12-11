@@ -5,6 +5,7 @@
  * Pure TypeScript — NEVER falls back to Math.random().
  */
 import { sha1Bytes, utf8Encode } from '@/core/ids/sha1';
+import { isValidIsoLocalDate } from '@/core/time/localDate';
 
 export type Uuid = string & { readonly __brand: 'Uuid' };
 
@@ -17,7 +18,6 @@ export const PFOS_NAMESPACE = '5efe0234-a7a8-454c-80d7-96a835404b35' as Uuid;
 const UUID_ANY_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_V5_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const UUID_V7_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const LOCAL_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
 
 export type RandomBytesProvider = (byteLength: number) => Uint8Array;
@@ -225,8 +225,8 @@ function assertNonEmptyPart(label: string, value: string): string {
 }
 
 function assertLocalDate(date: string): string {
-  if (!LOCAL_DATE_REGEX.test(date)) {
-    throw new Error(`Invalid ISO calendar date "${date}": expected YYYY-MM-DD.`);
+  if (!isValidIsoLocalDate(date)) {
+    throw new Error(`Invalid ISO calendar date "${date}": expected valid Gregorian YYYY-MM-DD.`);
   }
   return date;
 }

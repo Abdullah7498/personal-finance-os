@@ -18,6 +18,8 @@ import {
   isUuidV7,
   isValidUuid,
   normalizeEntityName,
+  sha1Bytes,
+  utf8Encode,
   uuidv5,
   uuidv7,
 } from '@/core/ids';
@@ -113,5 +115,21 @@ describe('UUIDv5 & UUIDv7 identifiers (M2.5)', () => {
     expect(() => assertUuid('not-a-uuid')).toThrow(InvalidUuidError);
     expect(() => extractUuidV7TimestampMs(PFOS_NAMESPACE)).toThrow(InvalidUuidError);
     expect(() => deterministicReceiptId(PFOS_NAMESPACE, 'short-hash')).toThrow();
+    // Regression: reject impossible calendar dates in deterministic date-keyed IDs
+    expect(() => deterministicRecurringOccurrenceId(PFOS_NAMESPACE, '2026-02-30')).toThrow();
+  });
+
+  it('matches official FIPS 180-4 SHA-1 vectors (empty + 56-byte boundary) and multi-byte UTF-8', () => {
+    const toHex = (bytes: Uint8Array) =>
+      Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+    expect(toHex(sha1Bytes(utf8Encode('')))).toBe('da39a3ee5e6b4b0d3255bfef95601890afd80709');
+    expect(
+      toHex(sha1Bytes(utf8Encode('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'))),
+    ).toBe('84983e441c3bd26ebaae4aa1f95129e5e54670f1');
+
+    // Multi-byte UTF-8 (Urdu script + 4-byte emoji surrogate pair) matches TextEncoder
+    const sample = 'PKR روپے 💰';
+    expect(Array.from(utf8Encode(sample))).toEqual(Array.from(new TextEncoder().encode(sample)));
   });
 });

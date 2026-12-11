@@ -92,6 +92,22 @@ describe('Currency metadata & FX rational conversion (M2.2)', () => {
         date: '2026-12-11',
       }),
     ).toThrow(InvalidFxRateError);
+
+    // Regression: same-currency FX rate must NEVER accept rate != 1
+    expect(() =>
+      createFxRate({
+        base: 'PKR',
+        quote: 'PKR',
+        rate: '2.5',
+        source: 'manual',
+        date: '2026-12-11',
+      }),
+    ).toThrow(InvalidFxRateError);
+
+    // Regression: reject impossible Gregorian calendar dates, accept valid leap day
+    expect(() => createIdentityFxRate('PKR', '2026-02-30')).toThrow(InvalidFxRateError);
+    expect(() => createIdentityFxRate('PKR', '2025-02-29')).toThrow(InvalidFxRateError);
+    expect(createIdentityFxRate('PKR', '2024-02-29').date).toBe('2024-02-29');
   });
 
   it('converts across currencies with different minor units without intermediate precision loss', () => {

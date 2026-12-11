@@ -56,11 +56,10 @@ export class HlcClockSkewError extends Error {
  * (sync-protocol.md §14).
  */
 export function extractHlcNodeId(deviceId: string): string {
-  const hex = deviceId.toLowerCase().replace(/-/g, '');
-  if (!/^[0-9a-f]{32}$/.test(hex)) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(deviceId)) {
     throw new InvalidHlcError(`Cannot extract HLC node ID from invalid UUID "${deviceId}"`);
   }
-  return hex.slice(16);
+  return deviceId.toLowerCase().replace(/-/g, '').slice(16);
 }
 
 export function assertValidHlcNodeId(nodeId: string): string {
@@ -169,6 +168,12 @@ export function receiveHlc(
     physicalNowMs > MAX_HLC_WALL_MS
   ) {
     throw new InvalidHlcError(`Invalid physical timestamp "${physicalNowMs}"`);
+  }
+
+  if (!Number.isSafeInteger(maxFutureSkewMs) || maxFutureSkewMs < 0) {
+    throw new InvalidHlcError(
+      `Invalid maxFutureSkewMs "${maxFutureSkewMs}": expected integer >= 0`,
+    );
   }
 
   const skewMs = remote.wallMs - physicalNowMs;

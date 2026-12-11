@@ -389,5 +389,34 @@ describe('Transaction domain invariants, balances, and analytics (M2.6)', () => 
     if (!crossLedger.ok) {
       expect(crossLedger.errors.some((e) => e.code === 'CROSS_LEDGER_ACCOUNT')).toBe(true);
     }
+
+    // Regression: reject negative magnitudes passed to buildTransferTransaction instead of silently flipping sign
+    expect(() =>
+      buildTransferTransaction(
+        {
+          id: uuidv7(),
+          ledgerId: f.ledgerId,
+          occurredAt: '2026-12-10T10:00:00.000Z',
+          localDate: '2026-12-10',
+          timezone: 'Asia/Karachi',
+          outLineId: uuidv7(),
+          inLineId: uuidv7(),
+          fromAccountId: f.pkrBank.id,
+          toAccountId: f.pkrWallet.id,
+          outAmount: createMoney(5000n, 'PKR'),
+          inAmount: createMoney(-5000n, 'PKR'),
+          outFxRate: pkrIdFx,
+          inFxRate: pkrIdFx,
+        },
+        f.context,
+      ),
+    ).toThrow(TransactionInvariantError);
+
+    // Regression: reject impossible Gregorian localDate (e.g. Feb 30)
+    const badDate = validateTransactionAggregate({ ...valid, localDate: '2026-02-30' }, f.context);
+    expect(badDate.ok).toBe(false);
+    if (!badDate.ok) {
+      expect(badDate.errors.some((e) => e.code === 'INVALID_DATE')).toBe(true);
+    }
   });
 });

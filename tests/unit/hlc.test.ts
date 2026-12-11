@@ -83,10 +83,14 @@ describe('Hybrid Logical Clock (M2.4)', () => {
     expect(() => tickHlc(maxed, 1_000_000, nodeA)).toThrow(HlcCounterOverflowError);
   });
 
-  it('rejects malformed HLC strings and node IDs', () => {
+  it('rejects malformed HLC strings, unhyphenated device IDs, and invalid skew bounds', () => {
     expect(isValidHlcString('not-an-hlc')).toBe(false);
     expect(() => parseHlc('123-0-abc')).toThrow(InvalidHlcError);
     expect(() => createHlc(-1, 0, SERVER_HLC_NODE_ID)).toThrow(InvalidHlcError);
     expect(() => createHlc(0, 0, 'short')).toThrow(InvalidHlcError);
+    expect(() => extractHlcNodeId('a'.repeat(32))).toThrow(InvalidHlcError);
+    expect(() => receiveHlc(null, createHlc(1_000, 0, nodeB), 1_000, nodeA, -1)).toThrow(
+      InvalidHlcError,
+    );
   });
 });

@@ -6,12 +6,13 @@ import { createFxSnapshot, type FxRate } from '@/core/currency';
 import type { Uuid } from '@/core/ids';
 import { createMoney, type Money } from '@/core/money';
 import { assertValidTransactionAggregate } from '@/domain/transactions/invariants';
-import type {
-  TransactionAggregate,
-  TransactionLine,
-  TransactionSource,
-  TransactionStatus,
-  TransactionValidationContext,
+import {
+  TransactionInvariantError,
+  type TransactionAggregate,
+  type TransactionLine,
+  type TransactionSource,
+  type TransactionStatus,
+  type TransactionValidationContext,
 } from '@/domain/transactions/types';
 
 export interface BaseTransactionMeta {
@@ -105,16 +106,19 @@ export function buildTransferTransaction(
   },
   context: TransactionValidationContext,
 ): TransactionAggregate {
-  const signedOut = createMoney(
-    params.outAmount.amountMinor > 0n
-      ? -params.outAmount.amountMinor
-      : params.outAmount.amountMinor,
-    params.outAmount.currency,
-  );
-  const signedIn = createMoney(
-    params.inAmount.amountMinor < 0n ? -params.inAmount.amountMinor : params.inAmount.amountMinor,
-    params.inAmount.currency,
-  );
+  if (params.outAmount.amountMinor <= 0n || params.inAmount.amountMinor <= 0n) {
+    throw new TransactionInvariantError([
+      {
+        code: 'INVALID_LINE_SIGN',
+        path: params.outAmount.amountMinor <= 0n ? 'outAmount' : 'inAmount',
+        message:
+          'Transfer builder requires strictly positive magnitudes for outAmount and inAmount',
+      },
+    ]);
+  }
+
+  const signedOut = createMoney(-params.outAmount.amountMinor, params.outAmount.currency);
+  const signedIn = createMoney(params.inAmount.amountMinor, params.inAmount.currency);
 
   const outSnap = createFxSnapshot(signedOut, params.outFxRate);
   const inSnap = createFxSnapshot(signedIn, params.inFxRate);

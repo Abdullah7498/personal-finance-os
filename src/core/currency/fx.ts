@@ -19,6 +19,7 @@ import {
   pow10BigInt,
   type RoundingMode,
 } from '@/core/money/rounding';
+import { isValidIsoLocalDate } from '@/core/time/localDate';
 
 export type FxRateSource =
   | 'identity'
@@ -32,7 +33,6 @@ export const MAX_FX_INTEGER_DIGITS = 12;
 export const MAX_FX_FRACTIONAL_DIGITS = 12;
 
 const FX_RATE_REGEX = /^\d{1,12}(?:\.\d{1,12})?$/;
-const LOCAL_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface FxRate {
   readonly base: CurrencyCode;
@@ -105,21 +105,23 @@ export function createFxRate(params: {
   const base = assertCurrencyCode(params.base);
   const quote = assertCurrencyCode(params.quote);
 
-  if (!LOCAL_DATE_REGEX.test(params.date)) {
-    throw new InvalidFxRateError(`Invalid FX rate date "${params.date}": expected YYYY-MM-DD`);
+  if (!isValidIsoLocalDate(params.date)) {
+    throw new InvalidFxRateError(
+      `Invalid FX rate date "${params.date}": expected valid Gregorian YYYY-MM-DD`,
+    );
   }
 
   const parsed = parseFxRateString(params.rate);
 
-  if (params.source === 'identity') {
-    if (base !== quote || parsed.canonical !== '1') {
+  if (base === quote) {
+    if (parsed.canonical !== '1' || params.source !== 'identity') {
       throw new InvalidFxRateError(
-        `Identity FX rate requires base === quote and rate === "1" (got ${base}->${quote} @ ${parsed.canonical})`,
+        `Same-currency FX rate (${base}->${quote}) must have rate "1" and source "identity" (got rate="${parsed.canonical}", source="${params.source}")`,
       );
     }
-  } else if (base === quote && parsed.canonical === '1') {
+  } else if (params.source === 'identity') {
     throw new InvalidFxRateError(
-      `Same-currency 1:1 FX rate (${base}->${quote}) must use source "identity"`,
+      `Identity FX rate requires base === quote (got ${base}->${quote})`,
     );
   }
 

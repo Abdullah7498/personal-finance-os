@@ -4,6 +4,7 @@
  */
 import { createFxRate, convertMoney } from '@/core/currency';
 import { absBigInt, createMoney, MAX_AMOUNT_MINOR } from '@/core/money';
+import { isValidIsoLocalDate } from '@/core/time';
 import type {
   TransactionAggregate,
   TransactionInvariantViolation,
@@ -14,7 +15,6 @@ import type {
 import { TransactionInvariantError } from '@/domain/transactions/types';
 
 export const MAX_LINES_PER_TRANSACTION = 50;
-const LOCAL_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 function validateCommonLine(
   tx: TransactionAggregate,
@@ -307,11 +307,11 @@ export function validateTransactionAggregate(
 ): TransactionValidationResult {
   const errors: TransactionInvariantViolation[] = [];
 
-  if (!LOCAL_DATE_REGEX.test(tx.localDate)) {
+  if (!isValidIsoLocalDate(tx.localDate)) {
     errors.push({
       code: 'INVALID_DATE',
       path: 'localDate',
-      message: `Invalid localDate "${tx.localDate}": expected YYYY-MM-DD`,
+      message: `Invalid localDate "${tx.localDate}": expected valid Gregorian YYYY-MM-DD`,
     });
   }
 

@@ -97,6 +97,13 @@ describe('Money primitives (M2.1)', () => {
     expect(() => parseMoneyInput('1e5', 'USD')).toThrow(MoneyParseError);
     expect(() => parseMoneyInput('12.3,4', 'USD')).toThrow(MoneyParseError);
     expect(() => parseMoneyInput('NaN', 'PKR')).toThrow(MoneyParseError);
+    // Regression: reject European decimal commas, malformed grouping, and trailing dot on 0-dp JPY
+    expect(() => parseMoneyInput('12,50', 'PKR')).toThrow(MoneyParseError);
+    expect(() => parseMoneyInput(',,100', 'PKR')).toThrow(MoneyParseError);
+    expect(() => parseMoneyInput('1,2,3', 'PKR')).toThrow(MoneyParseError);
+    expect(() => parseMoneyInput('100.', 'JPY')).toThrow(MoneyParseError);
+    // Valid South-Asian and international grouping still parse cleanly
+    expect(parseMoneyInput('12,34,567.50', 'PKR').amountMinor).toBe(123_456_750n);
   });
 
   it('formats deterministically with intl/south-asian grouping, PKR zero-minor hiding, and Unicode minus', () => {
@@ -137,9 +144,18 @@ describe('Money primitives (M2.1)', () => {
     expect(serializeMinorUnits(0n)).toBe('0');
     expect(deserializeMinorUnits('0')).toBe(0n);
     expect(() => deserializeMinorUnits('01')).toThrow(MoneyParseError);
+    expect(() => deserializeMinorUnits('-0')).toThrow(MoneyParseError);
     expect(() => deserializeMinorUnits('12.34')).toThrow(MoneyParseError);
     expect(() => deserializeMinorUnits('+100')).toThrow(MoneyParseError);
     expect(() => deserializeMinorUnits('1000000000000001')).toThrow(MoneyBoundsError);
+
+    // Regression: sumMoney is order-independent near MAX_AMOUNT_MINOR
+    expect(
+      sumMoney(
+        [createMoney(MAX_AMOUNT_MINOR, 'PKR'), createMoney(1n, 'PKR'), createMoney(-1n, 'PKR')],
+        'PKR',
+      ).amountMinor,
+    ).toBe(MAX_AMOUNT_MINOR);
   });
 });
 
