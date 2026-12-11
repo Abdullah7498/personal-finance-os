@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Typecheck, Lint, Format & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Zero-cost dependency audit
+        run: node scripts/check-zero-cost.js
+
+      - name: TypeScript strict check
+        run: npm run typecheck
+
+      - name: ESLint (boundaries & float-ban rules)
+        run: npm run lint
+
+      - name: Prettier format check
+        run: npm run format:check
+
+      - name: Unit & property tests
+        run: npm run test:ci
+
+      - name: Verify Android CNG prebuild & Auto Backup exclusions
+        run: |
+          npx expo prebuild --platform android --no-install
+          grep -q 'android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
+          grep -q '@xml/pfos_backup_rules' android/app/src/main/AndroidManifest.xml
+          grep -q '@xml/pfos_data_extraction_rules' android/app/src/main/AndroidManifest.xml
+          test -f android/app/src/main/res/xml/pfos_backup_rules.xml
+          test -f android/app/src/main/res/xml/pfos_data_extraction_rules.xml
