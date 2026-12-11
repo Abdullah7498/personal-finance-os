@@ -189,6 +189,20 @@ export function formatMonthHeading(monthKey: string): string {
   return MONTH_LONG[monthIdx] ?? monthKey;
 }
 
+export function formatMonthYearLabel(monthKey: string): string {
+  const parts = monthKey.split('-');
+  const year = parts[0] ?? '';
+  const monthIdx = parseInt(parts[1] ?? '1', 10) - 1;
+  const monthName = MONTH_LONG[monthIdx];
+  return monthName && year ? `${monthName} ${year}` : monthKey;
+}
+
+export function formatMonthShortLabel(monthKey: string): string {
+  const parts = monthKey.split('-');
+  const monthIdx = parseInt(parts[1] ?? '1', 10) - 1;
+  return MONTH_SHORT[monthIdx] ?? monthKey;
+}
+
 export function formatSectionDateLabel(isoDate: string, nowMs = Date.now()): string {
   const today = formatUtcDateToIso(nowMs);
   if (isoDate === today) {

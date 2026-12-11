@@ -24,12 +24,17 @@ import {
   deriveAccountClass,
   deriveCashFlowSummary,
   deriveCreditCardSummary,
+  derivePeriodAnalytics,
+  deriveSelectableMonthKeys,
   isTransactionActive,
+  type AccountBalanceSnapshot,
   type AccountClass,
   type AccountKind,
+  type AnalyticsPeriod,
   type CashFlowSummary,
   type CreditCardSummary,
   type DerivedAccountBalance,
+  type PeriodAnalytics,
   type TransactionAggregate,
   type TransactionType,
 } from '@/domain/transactions';
@@ -113,6 +118,7 @@ export interface TransactionFilterState {
   readonly type: TransactionTypeFilter;
   readonly accountId: Uuid | null;
   readonly categoryId: Uuid | null;
+  readonly monthKey?: string | null;
   readonly includeVoid?: boolean;
 }
 
@@ -174,6 +180,11 @@ export function filterStoredTransactions(
         return false;
       }
     }
+    if (filter.monthKey) {
+      if (!tx.localDate.startsWith(filter.monthKey)) {
+        return false;
+      }
+    }
     if (q.length > 0) {
       const haystackParts: string[] = [
         tx.description ?? '',
@@ -202,6 +213,41 @@ export function filterStoredTransactions(
       }
     }
     return true;
+  });
+}
+
+export function deriveSnapshotMonthKeys(snapshot: LedgerSnapshot): readonly string[] {
+  return deriveSelectableMonthKeys(
+    snapshot.transactions.map((s) => s.aggregate),
+    snapshot.currentMonthKey,
+  );
+}
+
+export function deriveSnapshotAnalytics(
+  snapshot: LedgerSnapshot,
+  period: AnalyticsPeriod,
+  trendMonths = 6,
+): PeriodAnalytics {
+  const accountSnapshots: AccountBalanceSnapshot[] = [
+    ...snapshot.accounts,
+    ...snapshot.archivedAccounts,
+  ].map((item) => ({
+    accountId: item.account.id,
+    currency: item.account.currency,
+    kind: item.account.kind,
+    includeInNetWorth: item.account.includeInNetWorth,
+    archived: item.account.archivedAt !== null,
+    nativeBalance: item.balance.totalBalance,
+    reportingBalance: item.reportingBalance,
+  }));
+
+  return derivePeriodAnalytics({
+    transactions: snapshot.transactions.map((s) => s.aggregate),
+    accounts: accountSnapshots,
+    reportingCurrency: snapshot.ledger.reportingCurrency,
+    period,
+    currentMonthKey: snapshot.currentMonthKey,
+    trendMonths,
   });
 }
 

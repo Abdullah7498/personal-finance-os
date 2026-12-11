@@ -18,7 +18,11 @@ import type { StoredTransaction } from '@/data/repositories';
 import { deriveCashFlowSummary } from '@/domain/transactions';
 import { TransactionRow } from '@/features/finance/components/TransactionRow';
 import { useFinance } from '@/features/finance/FinanceProvider';
-import { formatMoneyForDisplay, formatSectionDateLabel } from '@/features/finance/formatters';
+import {
+  formatMoneyForDisplay,
+  formatMonthYearLabel,
+  formatSectionDateLabel,
+} from '@/features/finance/formatters';
 import { Button, MoneyText, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
@@ -41,29 +45,84 @@ interface DateSection {
 
 export function TransactionsScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ accountId?: string }>();
+  const params = useLocalSearchParams<{
+    accountId?: string;
+    categoryId?: string;
+    type?: string;
+    monthKey?: string;
+  }>();
   const { status, snapshot, privacyHidden, togglePrivacy, loadDemoData } = useFinance();
 
   const routeAccountId =
     typeof params.accountId === 'string' && params.accountId.length > 0
       ? (params.accountId as Uuid)
       : null;
+  const routeCategoryId =
+    typeof params.categoryId === 'string' && params.categoryId.length > 0
+      ? (params.categoryId as Uuid)
+      : null;
+  const routeType: TransactionTypeFilter =
+    typeof params.type === 'string' &&
+    TYPE_FILTERS.some((f) => f.key === (params.type as TransactionTypeFilter))
+      ? (params.type as TransactionTypeFilter)
+      : 'all';
+  const routeMonthKey =
+    typeof params.monthKey === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.monthKey)
+      ? params.monthKey
+      : null;
+
+  const routeFilterKey = `${routeAccountId ?? ''}|${routeCategoryId ?? ''}|${routeType}|${routeMonthKey ?? ''}`;
 
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
-  const [typeFilter, setTypeFilter] = useState<TransactionTypeFilter>('all');
-  const [accountSelection, setAccountSelection] = useState<{
-    readonly forRouteParam: Uuid | null;
-    readonly value: Uuid | null;
-  }>({ forRouteParam: routeAccountId, value: routeAccountId });
-  const [categoryFilter, setCategoryFilter] = useState<Uuid | null>(null);
-  const [showAdvancedFilters, setShowAdvancedFilters] = useState(routeAccountId !== null);
+  const [filterOverrides, setFilterOverrides] = useState<{
+    readonly forRouteKey: string;
+    readonly type: TransactionTypeFilter;
+    readonly accountId: Uuid | null;
+    readonly categoryId: Uuid | null;
+    readonly monthKey: string | null;
+    readonly showAdvanced: boolean;
+  }>({
+    forRouteKey: routeFilterKey,
+    type: routeType,
+    accountId: routeAccountId,
+    categoryId: routeCategoryId,
+    monthKey: routeMonthKey,
+    showAdvanced: routeAccountId !== null || routeCategoryId !== null,
+  });
 
-  const accountFilter =
-    accountSelection.forRouteParam === routeAccountId ? accountSelection.value : routeAccountId;
+  const activeOverrides =
+    filterOverrides.forRouteKey === routeFilterKey
+      ? filterOverrides
+      : {
+          forRouteKey: routeFilterKey,
+          type: routeType,
+          accountId: routeAccountId,
+          categoryId: routeCategoryId,
+          monthKey: routeMonthKey,
+          showAdvanced: routeAccountId !== null || routeCategoryId !== null,
+        };
 
+  const typeFilter = activeOverrides.type;
+  const accountFilter = activeOverrides.accountId;
+  const categoryFilter = activeOverrides.categoryId;
+  const monthFilter = activeOverrides.monthKey;
+  const showAdvancedFilters = activeOverrides.showAdvanced;
+
+  const setTypeFilter = (next: TransactionTypeFilter) => {
+    setFilterOverrides({ ...activeOverrides, type: next });
+  };
   const setAccountFilter = (next: Uuid | null) => {
-    setAccountSelection({ forRouteParam: routeAccountId, value: next });
+    setFilterOverrides({ ...activeOverrides, accountId: next });
+  };
+  const setCategoryFilter = (next: Uuid | null) => {
+    setFilterOverrides({ ...activeOverrides, categoryId: next });
+  };
+  const setMonthFilter = (next: string | null) => {
+    setFilterOverrides({ ...activeOverrides, monthKey: next });
+  };
+  const toggleAdvancedFilters = () => {
+    setFilterOverrides({ ...activeOverrides, showAdvanced: !activeOverrides.showAdvanced });
   };
 
   const filtered = useMemo(() => {
@@ -75,12 +134,13 @@ export function TransactionsScreen() {
         type: typeFilter,
         accountId: accountFilter,
         categoryId: categoryFilter,
+        monthKey: monthFilter,
         includeVoid: true,
       },
       snapshot.accountsById,
       snapshot.categoriesById,
     );
-  }, [snapshot, query, typeFilter, accountFilter, categoryFilter]);
+  }, [snapshot, query, typeFilter, accountFilter, categoryFilter, monthFilter]);
 
   const filteredSummary = useMemo(() => {
     if (!snapshot) return null;
@@ -125,13 +185,19 @@ export function TransactionsScreen() {
     query.trim().length > 0 ||
     typeFilter !== 'all' ||
     accountFilter !== null ||
-    categoryFilter !== null;
+    categoryFilter !== null ||
+    monthFilter !== null;
 
   const clearAllFilters = () => {
     setQuery('');
-    setTypeFilter('all');
-    setAccountFilter(null);
-    setCategoryFilter(null);
+    setFilterOverrides({
+      forRouteKey: routeFilterKey,
+      type: 'all',
+      accountId: null,
+      categoryId: null,
+      monthKey: null,
+      showAdvanced: activeOverrides.showAdvanced,
+    });
   };
 
   if (status === 'loading' || !snapshot || !filteredSummary) {
@@ -187,7 +253,7 @@ export function TransactionsScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Toggle account and category filters"
-          onPress={() => setShowAdvancedFilters((prev) => !prev)}
+          onPress={toggleAdvancedFilters}
           style={[
             styles.chip,
             showAdvancedFilters || accountFilter !== null || categoryFilter !== null
@@ -232,6 +298,20 @@ export function TransactionsScreen() {
             </Pressable>
           );
         })}
+
+        {monthFilter ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Clear ${formatMonthYearLabel(monthFilter)} filter`}
+            onPress={() => setMonthFilter(null)}
+            style={[styles.chip, styles.chipActive]}
+          >
+            <Text variant="caption" tone="accent">
+              {formatMonthYearLabel(monthFilter)}
+            </Text>
+            <X color={colors.accent.primary} size={13} strokeWidth={2} />
+          </Pressable>
+        ) : null}
 
         {hasActiveFilters ? (
           <Pressable accessibilityRole="button" onPress={clearAllFilters} style={styles.clearChip}>
@@ -458,6 +538,20 @@ export function TransactionsScreen() {
         }}
         ListEmptyComponent={
           <Surface level="surface1" radius="md" padding={5} style={styles.emptyCard}>
+            {monthFilter ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Clear ${formatMonthYearLabel(monthFilter)} filter`}
+                onPress={() => setMonthFilter(null)}
+                style={[styles.chip, styles.chipActive]}
+              >
+                <Text variant="caption" tone="accent">
+                  {formatMonthYearLabel(monthFilter)}
+                </Text>
+                <X color={colors.accent.primary} size={13} strokeWidth={2} />
+              </Pressable>
+            ) : null}
+
             {hasActiveFilters ? (
               <>
                 <Text variant="sectionTitle">No matching transactions</Text>

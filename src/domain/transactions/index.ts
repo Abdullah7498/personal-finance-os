@@ -34,3 +34,23 @@ export {
   isTransactionActive,
 } from './ledger';
 export type { CashFlowSummary, CreditCardSummary, DerivedAccountBalance } from './ledger';
+export {
+  computeBigIntSharePercent,
+  computeSignedBigIntPercent,
+  derivePeriodAnalytics,
+  deriveSelectableMonthKeys,
+  deriveTrailingMonthKeys,
+  isValidMonthKey,
+  shiftMonthKey,
+} from './analytics';
+export type {
+  AccountBalanceSnapshot,
+  AccountDistributionItem,
+  AnalyticsPeriod,
+  CategoryAnalyticsRow,
+  CurrencyDistributionItem,
+  DerivePeriodAnalyticsInput,
+  MonthlyTrendPoint,
+  PeriodAnalytics,
+  PreviousPeriodComparison,
+} from './analytics';
