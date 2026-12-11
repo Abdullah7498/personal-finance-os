@@ -1,0 +1,53 @@
+# Dependencies
+node_modules/
+
+# Expo / Metro / CNG generated native projects
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+/android
+/ios
+
+# Environment & secrets (never commit local secrets)
+.env
+.env.*
+!.env.example
+
+# Signing keystores & certificates
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+
+# Local databases & backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.pfosbackup
+
+# Testing & coverage
+coverage/
+.jest/
+
+# Logs & OS artifacts
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+
+# Local Gradle / Metro caches
+.gradle/
+.metro-health-check*
