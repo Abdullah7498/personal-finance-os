@@ -8,6 +8,7 @@ export type TextTone =
   | 'secondary'
   | 'tertiary'
   | 'disabled'
+  | 'accent'
   | 'onAccent'
   | 'income'
   | 'expense'
@@ -20,6 +21,7 @@ const TONE_COLOR: Record<TextTone, string> = {
   secondary: colors.text.secondary,
   tertiary: colors.text.tertiary,
   disabled: colors.text.disabled,
+  accent: colors.accent.primary,
   onAccent: colors.text.onAccent,
   income: colors.semantic.income,
   expense: colors.semantic.expense,

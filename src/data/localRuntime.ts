@@ -1,0 +1,879 @@
+/**
+ * Local-first encrypted SQLite finance runtime (M6).
+ *
+ * Wraps the existing M3 encrypted SQLCipher lifecycle and repositories into a cohesive
+ * offline-first runtime for the mobile application:
+ *  - Opens `pfos_local.db` fail-closed via `openEncryptedDatabase` (requireSqlCipher=true on device).
+ *  - Bootstraps the default personal ledger (`PKR`, `Asia/Karachi`) and deterministic default categories.
+ *  - Computes all balances, net worth, cash flow, and 14-day spend buckets strictly from SQLite rows
+ *    using M2 bigint domain functions (transfers/opening balances NEVER count as income or expense).
+ *  - Provides an explicit opt-in `seedDemoData()` action (never invoked automatically on startup).
+ */
+import {
+  computeImpliedTransferFxRate,
+  convertMoney,
+  createFxRate,
+  createIdentityFxRate,
+  type CurrencyCode,
+  type FxRate,
+} from '@/core/currency';
+import type { Uuid } from '@/core/ids';
+import { absBigInt, createMoney, type Money } from '@/core/money';
+import {
+  deriveAccountBalances,
+  deriveCashFlowSummary,
+  isTransactionActive,
+  type AccountKind,
+  type CashFlowSummary,
+  type DerivedAccountBalance,
+  type TransactionAggregate,
+  type TransactionType,
+} from '@/domain/transactions';
+import {
+  openEncryptedDatabase,
+  type DatabaseFileInspector,
+  type EncryptedDatabaseHandle,
+  type RandomBytesSource,
+  type SecureKeyStore,
+  type SqlDriverFactory,
+} from '@/data/db';
+import {
+  AccountRepository,
+  CategoryRepository,
+  createRepositoryContext,
+  LedgerRepository,
+  OutboxRepository,
+  TransactionRepository,
+  type AccountRecord,
+  type CategoryRecord,
+  type LedgerRecord,
+  type RepositoryContext,
+  type StoredTransaction,
+  type TransactionRevisionRecord,
+} from '@/data/repositories';
+import { logger } from '@/lib/logger';
+
+export interface AccountWithBalance {
+  readonly account: AccountRecord;
+  readonly balance: DerivedAccountBalance;
+  /** Account balance expressed in ledger reporting currency (exact bigint sum of line snapshots). */
+  readonly reportingBalance: Money;
+}
+
+export interface DailyCashFlowBucket {
+  readonly localDate: string;
+  readonly dayOfMonth: string;
+  readonly incomeMinor: bigint;
+  readonly expenseMinor: bigint;
+}
+
+export interface CategorySpendItem {
+  readonly category: CategoryRecord;
+  readonly amount: Money;
+  /** Integer percentage in [0..100] of total monthly expense (bigint math, no floats). */
+  readonly sharePercent: number;
+}
+
+export interface LedgerSnapshot {
+  readonly ledger: LedgerRecord;
+  readonly accounts: readonly AccountWithBalance[];
+  readonly accountsById: ReadonlyMap<Uuid, AccountRecord>;
+  readonly categories: readonly CategoryRecord[];
+  readonly categoriesById: ReadonlyMap<Uuid, CategoryRecord>;
+  readonly transactions: readonly StoredTransaction[];
+  readonly netWorth: Money;
+  readonly currentMonthKey: string;
+  readonly thisMonthCashFlow: CashFlowSummary;
+  readonly allTimeCashFlow: CashFlowSummary;
+  readonly dailyBuckets: readonly DailyCashFlowBucket[];
+  readonly topExpenseCategories: readonly CategorySpendItem[];
+  readonly demoDataLoaded: boolean;
+  readonly cipherVersion: string | null;
+}
+
+export type TransactionTypeFilter =
+  'all' | 'expense' | 'income' | 'transfer' | 'refund' | 'opening_balance';
+
+export interface TransactionFilterState {
+  readonly query: string;
+  readonly type: TransactionTypeFilter;
+  readonly accountId: Uuid | null;
+  readonly categoryId: Uuid | null;
+  readonly includeVoid?: boolean;
+}
+
+export interface OpenLocalFinanceRuntimeOptions {
+  readonly driverFactory: SqlDriverFactory;
+  readonly keyStore: SecureKeyStore;
+  readonly fileInspector: DatabaseFileInspector;
+  readonly randomBytes: RandomBytesSource;
+  readonly requireSqlCipher?: boolean;
+  readonly nowMs?: () => number;
+}
+
+export function formatUtcDateToIso(ms: number): string {
+  const d = new Date(ms);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const parts = isoDate.split('-');
+  const year = parseInt(parts[0] ?? '2026', 10);
+  const month = parseInt(parts[1] ?? '1', 10) - 1;
+  const day = parseInt(parts[2] ?? '1', 10);
+  const dt = new Date(Date.UTC(year, month, day + deltaDays));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function filterStoredTransactions(
+  transactions: readonly StoredTransaction[],
+  filter: TransactionFilterState,
+  accountsById: ReadonlyMap<Uuid, AccountRecord>,
+  categoriesById: ReadonlyMap<Uuid, CategoryRecord>,
+): StoredTransaction[] {
+  const q = filter.query.trim().toLowerCase();
+  const includeVoid = filter.includeVoid ?? true;
+
+  return transactions.filter((stored) => {
+    const tx = stored.aggregate;
+    if (!includeVoid && tx.status === 'void') {
+      return false;
+    }
+    if (filter.type !== 'all' && tx.type !== filter.type) {
+      return false;
+    }
+    if (filter.accountId !== null) {
+      const touchesAccount = tx.lines.some((line) => line.accountId === filter.accountId);
+      if (!touchesAccount) {
+        return false;
+      }
+    }
+    if (filter.categoryId !== null) {
+      const touchesCategory = tx.lines.some((line) => line.categoryId === filter.categoryId);
+      if (!touchesCategory) {
+        return false;
+      }
+    }
+    if (q.length > 0) {
+      const haystackParts: string[] = [
+        tx.description ?? '',
+        tx.notes ?? '',
+        tx.localDate,
+        tx.type.replace('_', ' '),
+      ];
+      for (const line of tx.lines) {
+        const acc = accountsById.get(line.accountId);
+        if (acc) {
+          haystackParts.push(acc.name, acc.currency);
+        }
+        if (line.categoryId) {
+          const cat = categoriesById.get(line.categoryId);
+          if (cat) {
+            haystackParts.push(cat.name);
+          }
+        }
+        if (line.memo) {
+          haystackParts.push(line.memo);
+        }
+      }
+      const haystack = haystackParts.join(' ').toLowerCase();
+      if (!haystack.includes(q)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+function buildDailyBuckets(
+  transactions: readonly TransactionAggregate[],
+  todayIso: string,
+  days = 14,
+): DailyCashFlowBucket[] {
+  const bucketMap = new Map<string, { income: bigint; expense: bigint }>();
+  const orderedDates: string[] = [];
+
+  for (let offset = days - 1; offset >= 0; offset -= 1) {
+    const iso = shiftIsoDate(todayIso, -offset);
+    orderedDates.push(iso);
+    bucketMap.set(iso, { income: 0n, expense: 0n });
+  }
+
+  for (const tx of transactions) {
+    if (!isTransactionActive(tx)) {
+      continue;
+    }
+    if (tx.type === 'transfer' || tx.type === 'opening_balance' || tx.type === 'adjustment') {
+      continue;
+    }
+    const bucket = bucketMap.get(tx.localDate);
+    if (!bucket) {
+      continue;
+    }
+    for (const line of tx.lines) {
+      if (tx.type === 'income') {
+        bucket.income += line.reportingAmountMinor;
+      } else if (tx.type === 'expense') {
+        bucket.expense += absBigInt(line.reportingAmountMinor);
+      } else if (tx.type === 'refund') {
+        bucket.expense -= line.reportingAmountMinor;
+      }
+    }
+  }
+
+  return orderedDates.map((iso) => {
+    const raw = bucketMap.get(iso)!;
+    const clampedExpense = raw.expense < 0n ? 0n : raw.expense;
+    return Object.freeze({
+      localDate: iso,
+      dayOfMonth: iso.slice(8, 10),
+      incomeMinor: raw.income,
+      expenseMinor: clampedExpense,
+    });
+  });
+}
+
+export class LocalFinanceRuntime {
+  readonly db: EncryptedDatabaseHandle;
+  readonly ctx: RepositoryContext;
+  readonly outboxRepo: OutboxRepository;
+  readonly ledgerRepo: LedgerRepository;
+  readonly accountRepo: AccountRepository;
+  readonly categoryRepo: CategoryRepository;
+  readonly transactionRepo: TransactionRepository;
+  readonly ledgerId: Uuid;
+  private readonly nowMs: () => number;
+
+  constructor(db: EncryptedDatabaseHandle, ctx: RepositoryContext, nowMs: () => number) {
+    this.db = db;
+    this.ctx = ctx;
+    this.nowMs = nowMs;
+    this.outboxRepo = new OutboxRepository(ctx);
+    this.ledgerRepo = new LedgerRepository(ctx, this.outboxRepo);
+    this.accountRepo = new AccountRepository(ctx, this.outboxRepo);
+    this.categoryRepo = new CategoryRepository(ctx, this.outboxRepo);
+    this.transactionRepo = new TransactionRepository(ctx, {
+      accounts: this.accountRepo,
+      categories: this.categoryRepo,
+      outbox: this.outboxRepo,
+    });
+
+    const ledger = this.ledgerRepo.bootstrapPersonalLedger();
+    this.categoryRepo.seedDefaults(ledger.id);
+    this.ledgerId = ledger.id;
+  }
+
+  getSnapshot(): LedgerSnapshot {
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    const rawAccounts = this.accountRepo.listByLedger(this.ledgerId, { includeArchived: false });
+    const allAccountsForRefs = this.accountRepo.listByLedger(this.ledgerId, {
+      includeArchived: true,
+    });
+    const categories = this.categoryRepo.listByLedger(this.ledgerId, { includeArchived: false });
+    const allCategoriesForMap = this.categoryRepo.listByLedger(this.ledgerId, {
+      includeArchived: true,
+    });
+    const transactions = this.transactionRepo.listByLedger(this.ledgerId, {
+      includeDeleted: false,
+    });
+    const aggregates = transactions.map((s) => s.aggregate);
+
+    const accountsById = new Map<Uuid, AccountRecord>();
+    for (const acc of allAccountsForRefs) {
+      accountsById.set(acc.id, acc);
+    }
+
+    const categoriesById = new Map<Uuid, CategoryRecord>();
+    for (const cat of allCategoriesForMap) {
+      categoriesById.set(cat.id, cat);
+    }
+
+    const accountRefs = [...this.accountRepo.listAccountRefs(this.ledgerId).values()];
+    const balancesById = deriveAccountBalances(accountRefs, aggregates);
+
+    // Derive exact reporting-currency value per account from immutable line snapshots.
+    const reportingMinorByAccount = new Map<Uuid, bigint>();
+    for (const acc of rawAccounts) {
+      reportingMinorByAccount.set(acc.id, 0n);
+    }
+    for (const tx of aggregates) {
+      if (!isTransactionActive(tx)) {
+        continue;
+      }
+      for (const line of tx.lines) {
+        if (reportingMinorByAccount.has(line.accountId)) {
+          reportingMinorByAccount.set(
+            line.accountId,
+            (reportingMinorByAccount.get(line.accountId) ?? 0n) + line.reportingAmountMinor,
+          );
+        }
+      }
+    }
+
+    let netWorthMinor = 0n;
+    const accounts: AccountWithBalance[] = rawAccounts.map((account) => {
+      const balance = balancesById.get(account.id)!;
+      const repMinor = reportingMinorByAccount.get(account.id) ?? 0n;
+      if (account.includeInNetWorth) {
+        netWorthMinor += repMinor;
+      }
+      return Object.freeze({
+        account,
+        balance,
+        reportingBalance: createMoney(repMinor, ledger.reportingCurrency),
+      });
+    });
+
+    const todayIso = formatUtcDateToIso(this.nowMs());
+    const currentMonthKey = todayIso.slice(0, 7);
+    const monthAggregates = aggregates.filter((tx) => tx.localDate.startsWith(currentMonthKey));
+
+    const thisMonthCashFlow = deriveCashFlowSummary(monthAggregates, ledger.reportingCurrency);
+    const allTimeCashFlow = deriveCashFlowSummary(aggregates, ledger.reportingCurrency);
+    const dailyBuckets = buildDailyBuckets(aggregates, todayIso, 14);
+
+    // Top expense categories for this month (exact bigint share calculation).
+    const totalExpMinor = thisMonthCashFlow.totalExpense.amountMinor;
+    const topExpenseCategories: CategorySpendItem[] = [];
+    for (const [catId, amount] of thisMonthCashFlow.expenseByCategory.entries()) {
+      if (amount.amountMinor <= 0n) {
+        continue;
+      }
+      const category = categoriesById.get(catId);
+      if (!category) {
+        continue;
+      }
+      const sharePercent =
+        totalExpMinor > 0n ? Number((amount.amountMinor * 100n) / totalExpMinor) : 0;
+      topExpenseCategories.push(Object.freeze({ category, amount, sharePercent }));
+    }
+    topExpenseCategories.sort((a, b) =>
+      b.amount.amountMinor > a.amount.amountMinor
+        ? 1
+        : b.amount.amountMinor < a.amount.amountMinor
+          ? -1
+          : 0,
+    );
+
+    const demoState = this.db.driver.getFirst<{ value: string }>(
+      "SELECT value FROM sync_state WHERE key = 'demo_data_loaded';",
+    );
+
+    return Object.freeze({
+      ledger,
+      accounts: Object.freeze(accounts),
+      accountsById,
+      categories: Object.freeze(categories),
+      categoriesById,
+      transactions: Object.freeze(transactions),
+      netWorth: createMoney(netWorthMinor, ledger.reportingCurrency),
+      currentMonthKey,
+      thisMonthCashFlow,
+      allTimeCashFlow,
+      dailyBuckets: Object.freeze(dailyBuckets),
+      topExpenseCategories: Object.freeze(topExpenseCategories.slice(0, 4)),
+      demoDataLoaded: demoState?.value === '1',
+      cipherVersion: this.db.cipherVersion,
+    });
+  }
+
+  createAccountWithOpeningBalance(params: {
+    readonly name: string;
+    readonly kind: AccountKind;
+    readonly currency: CurrencyCode;
+    readonly institution?: string | null;
+    readonly openingBalanceMinor?: bigint;
+    readonly fxRateToReporting?: string;
+    readonly localDate?: string;
+  }): AccountRecord {
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    const todayIso = params.localDate ?? formatUtcDateToIso(this.nowMs());
+
+    return this.db.driver.withImmediateTransaction(() => {
+      const account = this.accountRepo.create({
+        ledgerId: this.ledgerId,
+        name: params.name,
+        kind: params.kind,
+        currency: params.currency,
+        institution: params.institution ?? null,
+        includeInNetWorth: true,
+      });
+
+      const openingMinor = params.openingBalanceMinor ?? 0n;
+      if (openingMinor !== 0n) {
+        const fxRate: FxRate =
+          account.currency === ledger.reportingCurrency
+            ? createIdentityFxRate(account.currency, todayIso)
+            : createFxRate({
+                base: account.currency,
+                quote: ledger.reportingCurrency,
+                rate: params.fxRateToReporting ?? '1',
+                source: 'manual',
+                date: todayIso,
+              });
+
+        this.transactionRepo.createUncategorized({
+          ledgerId: this.ledgerId,
+          type: 'opening_balance',
+          occurredAt: new Date(this.nowMs()).toISOString(),
+          localDate: todayIso,
+          timezone: ledger.timezone,
+          accountId: account.id,
+          amount: createMoney(openingMinor, account.currency),
+          fxRate,
+          description: 'Opening balance',
+        });
+      }
+
+      return account;
+    });
+  }
+
+  createCategorizedTransaction(params: {
+    readonly type: 'expense' | 'income' | 'refund';
+    readonly accountId: Uuid;
+    readonly categoryId: Uuid;
+    readonly amountMinorPositive: bigint;
+    readonly localDate: string;
+    readonly description?: string | null;
+    readonly notes?: string | null;
+    readonly fxRateToReporting?: string;
+  }): StoredTransaction {
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    const account = this.accountRepo.getById(this.ledgerId, params.accountId);
+    if (!account) {
+      throw new Error('Selected account no longer exists.');
+    }
+    if (params.amountMinorPositive <= 0n) {
+      throw new RangeError('Amount must be greater than zero.');
+    }
+
+    const signedMinor =
+      params.type === 'expense' ? -params.amountMinorPositive : params.amountMinorPositive;
+
+    const fxRate: FxRate =
+      account.currency === ledger.reportingCurrency
+        ? createIdentityFxRate(account.currency, params.localDate)
+        : createFxRate({
+            base: account.currency,
+            quote: ledger.reportingCurrency,
+            rate: params.fxRateToReporting ?? '1',
+            source: 'manual',
+            date: params.localDate,
+          });
+
+    return this.transactionRepo.createCategorized({
+      ledgerId: this.ledgerId,
+      type: params.type,
+      occurredAt: new Date(this.nowMs()).toISOString(),
+      localDate: params.localDate,
+      timezone: ledger.timezone,
+      accountId: account.id,
+      fxRate,
+      description: params.description?.trim() ? params.description.trim() : null,
+      notes: params.notes?.trim() ? params.notes.trim() : null,
+      lines: [
+        {
+          categoryId: params.categoryId,
+          amountMinor: signedMinor,
+        },
+      ],
+    });
+  }
+
+  createTransfer(params: {
+    readonly fromAccountId: Uuid;
+    readonly toAccountId: Uuid;
+    readonly outAmountMinorPositive: bigint;
+    readonly inAmountMinorPositive?: bigint;
+    readonly localDate: string;
+    readonly description?: string | null;
+    readonly notes?: string | null;
+    readonly outFxRateToReporting?: string;
+  }): StoredTransaction {
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    const fromAcc = this.accountRepo.getById(this.ledgerId, params.fromAccountId);
+    const toAcc = this.accountRepo.getById(this.ledgerId, params.toAccountId);
+    if (!fromAcc || !toAcc) {
+      throw new Error('Both source and destination accounts are required.');
+    }
+
+    const outAmount = createMoney(params.outAmountMinorPositive, fromAcc.currency);
+    const inMinor =
+      fromAcc.currency === toAcc.currency
+        ? params.outAmountMinorPositive
+        : (params.inAmountMinorPositive ?? 0n);
+    const inAmount = createMoney(inMinor, toAcc.currency);
+
+    let outFxRate: FxRate;
+    let inFxRate: FxRate;
+
+    if (fromAcc.currency === toAcc.currency) {
+      const rate: FxRate =
+        fromAcc.currency === ledger.reportingCurrency
+          ? createIdentityFxRate(fromAcc.currency, params.localDate)
+          : createFxRate({
+              base: fromAcc.currency,
+              quote: ledger.reportingCurrency,
+              rate: params.outFxRateToReporting ?? '1',
+              source: 'manual',
+              date: params.localDate,
+            });
+      outFxRate = rate;
+      inFxRate = rate;
+    } else if (fromAcc.currency === ledger.reportingCurrency) {
+      // PKR -> Foreign: reporting leg is identity, foreign leg uses implied_transfer (base=foreign, quote=PKR)
+      outFxRate = createIdentityFxRate(ledger.reportingCurrency, params.localDate);
+      inFxRate = computeImpliedTransferFxRate(inAmount, outAmount, params.localDate);
+    } else if (toAcc.currency === ledger.reportingCurrency) {
+      // Foreign -> PKR: foreign leg uses implied_transfer (base=foreign, quote=PKR), reporting leg is identity
+      outFxRate = computeImpliedTransferFxRate(outAmount, inAmount, params.localDate);
+      inFxRate = createIdentityFxRate(ledger.reportingCurrency, params.localDate);
+    } else {
+      // Foreign -> Foreign (neither is reporting): out uses manual rate to reporting, in uses implied_transfer to reporting
+      outFxRate = createFxRate({
+        base: fromAcc.currency,
+        quote: ledger.reportingCurrency,
+        rate: params.outFxRateToReporting ?? '1',
+        source: 'manual',
+        date: params.localDate,
+      });
+      const outReporting = convertMoney(outAmount, outFxRate, 'half_even');
+      inFxRate = computeImpliedTransferFxRate(inAmount, outReporting, params.localDate);
+    }
+
+    return this.transactionRepo.createTransfer({
+      ledgerId: this.ledgerId,
+      occurredAt: new Date(this.nowMs()).toISOString(),
+      localDate: params.localDate,
+      timezone: ledger.timezone,
+      fromAccountId: fromAcc.id,
+      toAccountId: toAcc.id,
+      outAmount,
+      inAmount,
+      outFxRate,
+      inFxRate,
+      description: params.description?.trim() ? params.description.trim() : null,
+      notes: params.notes?.trim() ? params.notes.trim() : null,
+    });
+  }
+
+  updateTransactionDetails(
+    transactionId: Uuid,
+    patch: {
+      readonly description?: string | null;
+      readonly notes?: string | null;
+      readonly localDate?: string;
+      readonly categoryId?: Uuid;
+      readonly amountMinorPositive?: bigint;
+    },
+  ): StoredTransaction {
+    return this.transactionRepo.update(
+      this.ledgerId,
+      transactionId,
+      (cur) => {
+        const nextLocalDate = patch.localDate ?? cur.localDate;
+        let nextLines = cur.lines;
+
+        if (
+          cur.lines.length === 1 &&
+          (patch.categoryId !== undefined || patch.amountMinorPositive !== undefined)
+        ) {
+          const only = cur.lines[0]!;
+          const nextCategory =
+            cur.type === 'expense' || cur.type === 'income' || cur.type === 'refund'
+              ? (patch.categoryId ?? only.categoryId)
+              : only.categoryId;
+
+          let nextAmount = only.amountMinor;
+          let nextReporting = only.reportingAmountMinor;
+          if (patch.amountMinorPositive !== undefined && patch.amountMinorPositive > 0n) {
+            const sign = only.amountMinor < 0n ? -1n : 1n;
+            nextAmount = sign * patch.amountMinorPositive;
+            if (only.currency === only.reportingCurrency) {
+              nextReporting = nextAmount;
+            } else {
+              const rate = createFxRate({
+                base: only.currency,
+                quote: only.reportingCurrency,
+                rate: only.fxRate,
+                source: only.fxRateSource,
+                date: only.fxRateDate,
+              });
+              nextReporting = convertMoney(
+                createMoney(nextAmount, only.currency),
+                rate,
+                'half_even',
+              ).amountMinor;
+            }
+          }
+
+          nextLines = Object.freeze([
+            Object.freeze({
+              ...only,
+              categoryId: nextCategory,
+              amountMinor: nextAmount,
+              reportingAmountMinor: nextReporting,
+            }),
+          ]);
+        }
+
+        return Object.freeze({
+          ...cur,
+          localDate: nextLocalDate,
+          description:
+            patch.description !== undefined ? patch.description?.trim() || null : cur.description,
+          notes: patch.notes !== undefined ? patch.notes?.trim() || null : cur.notes,
+          lines: nextLines,
+        });
+      },
+      'edit',
+    );
+  }
+
+  voidTransaction(transactionId: Uuid): StoredTransaction {
+    return this.transactionRepo.void(this.ledgerId, transactionId);
+  }
+
+  unvoidTransaction(transactionId: Uuid): StoredTransaction {
+    return this.transactionRepo.update(
+      this.ledgerId,
+      transactionId,
+      (cur) => ({ ...cur, status: 'cleared' }),
+      'unvoid',
+    );
+  }
+
+  deleteTransaction(transactionId: Uuid): StoredTransaction {
+    return this.transactionRepo.softDelete(this.ledgerId, transactionId);
+  }
+
+  getRevisions(transactionId: Uuid): TransactionRevisionRecord[] {
+    return this.transactionRepo.listRevisions(this.ledgerId, transactionId);
+  }
+
+  /**
+   * Explicit opt-in demo data seeder. NEVER invoked automatically on app launch.
+   * Uses the real AccountRepository and TransactionRepository so every financial invariant,
+   * revision snapshot, and outbox mutation is genuine SQLite state.
+   */
+  seedDemoData(): LedgerSnapshot {
+    const existingDemo = this.db.driver.getFirst<{ value: string }>(
+      "SELECT value FROM sync_state WHERE key = 'demo_data_loaded';",
+    );
+    if (existingDemo?.value === '1') {
+      return this.getSnapshot();
+    }
+
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    const categories = this.categoryRepo.listByLedger(this.ledgerId);
+    const catBySlug = new Map<string, Uuid>();
+    for (const c of categories) {
+      if (c.slug) {
+        catBySlug.set(c.slug, c.id);
+      }
+    }
+
+    const todayIso = formatUtcDateToIso(this.nowMs());
+    const monthStart = `${todayIso.slice(0, 7)}-01`;
+    const clampToCurrentMonth = (daysAgo: number): string => {
+      const shifted = shiftIsoDate(todayIso, -daysAgo);
+      return shifted < monthStart ? monthStart : shifted;
+    };
+
+    this.db.driver.withImmediateTransaction(() => {
+      const meezan = this.createAccountWithOpeningBalance({
+        name: 'Meezan Bank',
+        kind: 'bank',
+        currency: 'PKR',
+        institution: 'Meezan Bank',
+        openingBalanceMinor: 245_000_00n,
+        localDate: shiftIsoDate(monthStart, -5),
+      });
+
+      const jazzCash = this.createAccountWithOpeningBalance({
+        name: 'JazzCash',
+        kind: 'mobile_wallet',
+        currency: 'PKR',
+        institution: 'JazzCash',
+        openingBalanceMinor: 18_500_00n,
+        localDate: shiftIsoDate(monthStart, -5),
+      });
+
+      const cashWallet = this.createAccountWithOpeningBalance({
+        name: 'Cash Wallet',
+        kind: 'cash',
+        currency: 'PKR',
+        openingBalanceMinor: 14_200_00n,
+        localDate: shiftIsoDate(monthStart, -5),
+      });
+
+      const usdSavings = this.createAccountWithOpeningBalance({
+        name: 'USD Savings',
+        kind: 'savings',
+        currency: 'USD',
+        institution: 'SadaPay / Wise',
+        openingBalanceMinor: 350_00n,
+        fxRateToReporting: '279.5',
+        localDate: shiftIsoDate(monthStart, -5),
+      });
+
+      // Current-month income
+      this.createCategorizedTransaction({
+        type: 'income',
+        accountId: meezan.id,
+        categoryId: catBySlug.get('income.salary')!,
+        amountMinorPositive: 215_000_00n,
+        localDate: clampToCurrentMonth(9),
+        description: 'Monthly salary',
+        notes: 'Direct payroll deposit',
+      });
+
+      this.createCategorizedTransaction({
+        type: 'income',
+        accountId: meezan.id,
+        categoryId: catBySlug.get('income.freelance')!,
+        amountMinorPositive: 42_500_00n,
+        localDate: clampToCurrentMonth(4),
+        description: 'Design sprint retainer',
+      });
+
+      // Current-month expenses
+      this.createCategorizedTransaction({
+        type: 'expense',
+        accountId: meezan.id,
+        categoryId: catBySlug.get('expense.housing')!,
+        amountMinorPositive: 55_000_00n,
+        localDate: clampToCurrentMonth(8),
+        description: 'Apartment rent',
+      });
+
+      this.createCategorizedTransaction({
+        type: 'expense',
+        accountId: meezan.id,
+        categoryId: catBySlug.get('expense.groceries')!,
+        amountMinorPositive: 14_650_00n,
+        localDate: clampToCurrentMonth(6),
+        description: 'Imtiaz Super Market',
+        notes: 'Weekly pantry and produce',
+      });
+
+      this.createCategorizedTransaction({
+        type: 'expense',
+        accountId: jazzCash.id,
+        categoryId: catBySlug.get('expense.utilities')!,
+        amountMinorPositive: 11_480_00n,
+        localDate: clampToCurrentMonth(5),
+        description: 'LESCO electricity & fiber',
+      });
+
+      this.createCategorizedTransaction({
+        type: 'expense',
+        accountId: cashWallet.id,
+        categoryId: catBySlug.get('expense.transport')!,
+        amountMinorPositive: 4_800_00n,
+        localDate: clampToCurrentMonth(3),
+        description: 'Fuel refill',
+      });
+
+      this.createCategorizedTransaction({
+        type: 'expense',
+        accountId: meezan.id,
+        categoryId: catBySlug.get('expense.shopping')!,
+        amountMinorPositive: 9_200_00n,
+        localDate: clampToCurrentMonth(3),
+        description: 'Running shoes & gear',
+      });
+
+      // Refund on shopping — reduces net shopping expense rather than inflating income!
+      this.createCategorizedTransaction({
+        type: 'refund',
+        accountId: meezan.id,
+        categoryId: catBySlug.get('expense.shopping')!,
+        amountMinorPositive: 2_200_00n,
+        localDate: clampToCurrentMonth(2),
+        description: 'Returned sizing item',
+      });
+
+      this.createCategorizedTransaction({
+        type: 'expense',
+        accountId: jazzCash.id,
+        categoryId: catBySlug.get('expense.dining')!,
+        amountMinorPositive: 3_650_00n,
+        localDate: clampToCurrentMonth(1),
+        description: 'Dinner with family',
+      });
+
+      this.createCategorizedTransaction({
+        type: 'expense',
+        accountId: cashWallet.id,
+        categoryId: catBySlug.get('expense.groceries')!,
+        amountMinorPositive: 2_450_00n,
+        localDate: todayIso,
+        description: 'Fresh fruit & bakery',
+      });
+
+      // Same-currency transfer (PKR -> PKR): updates balances, EXCLUDED from income/expense
+      this.createTransfer({
+        fromAccountId: meezan.id,
+        toAccountId: jazzCash.id,
+        outAmountMinorPositive: 25_000_00n,
+        localDate: clampToCurrentMonth(2),
+        description: 'Top up JazzCash wallet',
+      });
+
+      // Cross-currency transfer (PKR -> USD): implied FX rate, EXCLUDED from income/expense
+      this.createTransfer({
+        fromAccountId: meezan.id,
+        toAccountId: usdSavings.id,
+        outAmountMinorPositive: 27_950_00n,
+        inAmountMinorPositive: 100_00n,
+        localDate: clampToCurrentMonth(1),
+        description: 'Monthly USD reserve transfer',
+      });
+
+      this.db.driver.run(
+        "INSERT OR REPLACE INTO sync_state (key, value) VALUES ('demo_data_loaded', '1');",
+      );
+    });
+
+    logger.info('runtime.local', 'demo_data_seeded', { ledgerId: ledger.id });
+    return this.getSnapshot();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+export async function openLocalFinanceRuntime(
+  options: OpenLocalFinanceRuntimeOptions,
+): Promise<LocalFinanceRuntime> {
+  const nowMs = options.nowMs ?? (() => Date.now());
+  const db = await openEncryptedDatabase({
+    identity: { mode: 'local' },
+    driverFactory: options.driverFactory,
+    keyStore: options.keyStore,
+    fileInspector: options.fileInspector,
+    randomBytes: options.randomBytes,
+    requireSqlCipher: options.requireSqlCipher ?? true,
+    nowMs,
+  });
+
+  const ctx = createRepositoryContext({
+    driver: db.driver,
+    randomBytes: options.randomBytes,
+    actorUserId: db.descriptor.ownerTag,
+    nowMs,
+  });
+
+  return new LocalFinanceRuntime(db, ctx, nowMs);
+}
+
+export type { AccountKind, TransactionType };

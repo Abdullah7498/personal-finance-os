@@ -1,0 +1,117 @@
+import React from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
+
+import type { Uuid } from '@/core/ids';
+import type { AccountRecord, CategoryRecord, StoredTransaction } from '@/data/repositories';
+import { formatTransactionPresentation } from '@/features/finance/formatters';
+import { Divider, MoneyText, Text } from '@/ui/primitives';
+import { colors, layout, radii, spacing } from '@/ui/tokens';
+
+export interface TransactionRowProps {
+  readonly stored: StoredTransaction;
+  readonly accountsById: ReadonlyMap<Uuid, AccountRecord>;
+  readonly categoriesById: ReadonlyMap<Uuid, CategoryRecord>;
+  readonly privacyHidden: boolean;
+  readonly showDivider?: boolean;
+  readonly onPress?: (transactionId: Uuid) => void;
+}
+
+export function TransactionRow({
+  stored,
+  accountsById,
+  categoriesById,
+  privacyHidden,
+  showDivider = false,
+  onPress,
+}: TransactionRowProps) {
+  const vm = formatTransactionPresentation(stored, accountsById, categoriesById);
+  const IconComponent = vm.icon;
+
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${vm.title}, ${vm.subtitle}`}
+        onPress={onPress ? () => onPress(stored.aggregate.id) : undefined}
+        style={({ pressed }) => [styles.row, pressed ? styles.pressed : undefined]}
+      >
+        <View style={styles.iconBox}>
+          <IconComponent color={vm.iconColor} size={19} strokeWidth={1.75} />
+        </View>
+
+        <View style={styles.middle}>
+          <Text
+            variant="body"
+            tone={vm.isVoid ? 'tertiary' : 'primary'}
+            numberOfLines={1}
+            style={vm.isVoid ? styles.voidText : undefined}
+          >
+            {vm.title}
+          </Text>
+          {vm.subtitle ? (
+            <Text variant="subhead" tone="secondary" numberOfLines={1}>
+              {vm.subtitle}
+            </Text>
+          ) : null}
+        </View>
+
+        <View style={styles.trailing}>
+          <MoneyText
+            variant="amountRow"
+            kind={vm.isVoid ? 'neutral' : vm.signKind}
+            currencyLabel={vm.currencyLabel}
+            majorFormatted={vm.majorFormatted}
+            minorFormatted={vm.minorFormatted}
+            privacyHidden={privacyHidden}
+            align="right"
+            style={vm.isVoid ? styles.voidAmount : undefined}
+          />
+          {vm.secondaryAmountLabel && !privacyHidden ? (
+            <Text variant="caption" tone="tertiary" numberOfLines={1}>
+              {vm.secondaryAmountLabel}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
+      {showDivider ? <Divider insetLeft={68} /> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: {
+    minHeight: layout.minTouchTarget + 10,
+    paddingHorizontal: spacing[4],
+    paddingVertical: spacing[3],
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+  },
+  pressed: {
+    backgroundColor: colors.bg.surface2,
+  },
+  iconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  middle: {
+    flex: 1,
+    gap: 2,
+  },
+  trailing: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  voidText: {
+    textDecorationLine: 'line-through',
+  },
+  voidAmount: {
+    color: colors.text.tertiary,
+    textDecorationLine: 'line-through',
+  },
+});

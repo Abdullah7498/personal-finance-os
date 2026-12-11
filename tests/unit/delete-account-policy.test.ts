@@ -219,8 +219,8 @@ describe('M5-A delete-account independent ES256 JWKS verification', () => {
       code: 'PF205_UNAUTHORIZED',
     });
 
-    // 2. Tampered signature byte
-    const flippedSig = `${s.slice(0, -1)}${s.endsWith('A') ? 'B' : 'A'}`;
+    // 2. Tampered signature byte (flip first char to avoid unused base64url trailing pad bits)
+    const flippedSig = `${s.startsWith('A') ? 'B' : 'A'}${s.slice(1)}`;
     expect(await verifier.verify(`${h}.${p}.${flippedSig}`, NOW_SEC)).toMatchObject({
       ok: false,
       status: 401,

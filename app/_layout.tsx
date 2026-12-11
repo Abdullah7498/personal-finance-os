@@ -13,6 +13,7 @@ import React, { useEffect } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { FinanceProvider } from '@/features/finance/FinanceProvider';
 import { colors } from '@/ui/tokens';
 
 void SplashScreen.preventAutoHideAsync();
@@ -42,14 +43,27 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.bg.canvas }}>
       <SafeAreaProvider>
-        <StatusBar style="light" />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: colors.bg.canvas },
-            animation: 'fade',
-          }}
-        />
+        <FinanceProvider>
+          <StatusBar style="light" />
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { backgroundColor: colors.bg.canvas },
+              animation: 'fade',
+            }}
+          >
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen
+              name="transaction/new"
+              options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+            />
+            <Stack.Screen name="transaction/[id]" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen
+              name="account/new"
+              options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+            />
+          </Stack>
+        </FinanceProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
