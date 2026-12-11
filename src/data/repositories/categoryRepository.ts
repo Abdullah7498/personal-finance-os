@@ -231,9 +231,14 @@ export class CategoryRepository {
       for (let i = 0; i < DEFAULT_CATEGORY_SEEDS.length; i += 1) {
         const seed = DEFAULT_CATEGORY_SEEDS[i]!;
         const id = deterministicCategoryId(ledgerId, seed.slug);
-        const existing = this.getById(ledgerId, id);
-        if (existing) {
-          seeded.push(existing);
+        const existingRow = this.ctx.driver.getFirst<RawCategoryRow>(
+          'SELECT * FROM categories WHERE ledger_id = ? AND id = ?;',
+          [ledgerId, id],
+        );
+        if (existingRow) {
+          if (existingRow.deleted_at === null) {
+            seeded.push(mapCategoryRow(existingRow));
+          }
           continue;
         }
 
@@ -432,6 +437,79 @@ export class CategoryRepository {
       });
 
       return updated;
+    });
+  }
+
+  /**
+   * Soft-deletes a category ONLY if no transaction lines, active child categories,
+   * or merchant defaults reference it (docs/specs/data-model.md §5.4).
+   */
+  softDelete(ledgerId: Uuid, categoryId: Uuid): void {
+    this.ctx.driver.withImmediateTransaction(() => {
+      const existing = this.getById(ledgerId, categoryId);
+      if (!existing) {
+        return;
+      }
+
+      const lineRefs = this.ctx.driver.getFirst<{ cnt: number }>(
+        'SELECT count(*) AS cnt FROM transaction_lines WHERE category_id = ?;',
+        [categoryId],
+      );
+      if ((lineRefs?.cnt ?? 0) > 0) {
+        throw new ForeignKeyViolationError(
+          `Cannot delete category ${categoryId} because transaction lines reference it. Archive the category instead.`,
+        );
+      }
+
+      const childRefs = this.ctx.driver.getFirst<{ cnt: number }>(
+        'SELECT count(*) AS cnt FROM categories WHERE ledger_id = ? AND parent_id = ? AND deleted_at IS NULL;',
+        [ledgerId, categoryId],
+      );
+      if ((childRefs?.cnt ?? 0) > 0) {
+        throw new ForeignKeyViolationError(
+          `Cannot delete category ${categoryId} because active subcategories reference it.`,
+        );
+      }
+
+      const merchantRefs = this.ctx.driver.getFirst<{ cnt: number }>(
+        'SELECT count(*) AS cnt FROM merchants WHERE ledger_id = ? AND default_category_id = ?;',
+        [ledgerId, categoryId],
+      );
+      if ((merchantRefs?.cnt ?? 0) > 0) {
+        throw new ForeignKeyViolationError(
+          `Cannot delete category ${categoryId} because merchants reference it as default.`,
+        );
+      }
+
+      const now = this.ctx.nowMs();
+      const hlc = tickPersistedHlc(this.ctx);
+      const mutationId = this.ctx.nextUuid();
+
+      this.ctx.driver.run(
+        `UPDATE categories
+         SET deleted_at = ?, is_unmodified_seed = 0, updated_at = ?, last_mutation_id = ?, origin_device_id = ?
+         WHERE ledger_id = ? AND id = ?;`,
+        [now, now, mutationId, this.ctx.deviceId, ledgerId, categoryId],
+      );
+
+      const deletedRow: CategoryRecord = {
+        ...existing,
+        isUnmodifiedSeed: false,
+        deletedAt: now,
+        updatedAt: now,
+      };
+      this.outbox.enqueue({
+        mutationId,
+        scopeType: 'ledger',
+        scopeId: ledgerId,
+        entity: 'category',
+        entityId: categoryId,
+        op: 'delete',
+        baseVersion: existing.version > 0 ? existing.version : null,
+        hlc,
+        changedFields: ['deleted_at'],
+        payload: serializeCategoryPayload(deletedRow, this.ctx.deviceId),
+      });
     });
   }
 }

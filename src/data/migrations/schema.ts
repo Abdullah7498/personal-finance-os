@@ -25,7 +25,7 @@ CREATE TABLE currencies (
 CREATE TABLE ledgers (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
-  kind TEXT NOT NULL DEFAULT 'personal' CHECK (kind IN ('personal', 'shared')),
+  kind TEXT NOT NULL DEFAULT 'personal' CHECK (kind = 'personal'),
   reporting_currency TEXT NOT NULL REFERENCES currencies(code),
   timezone TEXT NOT NULL DEFAULT 'Asia/Karachi',
   month_start_day INTEGER NOT NULL DEFAULT 1 CHECK (month_start_day BETWEEN 1 AND 28),
@@ -60,7 +60,8 @@ CREATE TABLE accounts (
   field_clock TEXT NOT NULL DEFAULT '{}',
   last_mutation_id TEXT,
   origin_device_id TEXT NOT NULL,
-  extra TEXT
+  extra TEXT,
+  CHECK (credit_limit_minor IS NULL OR kind = 'credit_card')
 ) STRICT;
 
 CREATE TABLE categories (
@@ -83,7 +84,8 @@ CREATE TABLE categories (
   field_clock TEXT NOT NULL DEFAULT '{}',
   last_mutation_id TEXT,
   origin_device_id TEXT NOT NULL,
-  extra TEXT
+  extra TEXT,
+  CHECK (parent_id IS NULL OR parent_id != id)
 ) STRICT;
 
 CREATE TABLE merchants (
@@ -143,7 +145,8 @@ CREATE TABLE transactions (
   field_clock TEXT NOT NULL DEFAULT '{}',
   last_mutation_id TEXT,
   origin_device_id TEXT NOT NULL,
-  extra TEXT
+  extra TEXT,
+  CHECK (duplicate_of_id IS NULL OR duplicate_of_id != id)
 ) STRICT;
 
 CREATE TABLE transaction_lines (
@@ -157,7 +160,7 @@ CREATE TABLE transaction_lines (
   amount_minor INTEGER NOT NULL CHECK (amount_minor != 0 AND abs(amount_minor) <= 1000000000000000),
   currency_code TEXT NOT NULL REFERENCES currencies(code),
   reporting_currency TEXT NOT NULL REFERENCES currencies(code),
-  fx_rate TEXT NOT NULL,
+  fx_rate TEXT NOT NULL CHECK (length(fx_rate) > 0 AND fx_rate != '0'),
   fx_rate_source TEXT NOT NULL CHECK (fx_rate_source IN ('identity','provider_open_er_api','provider_currency_api','cached','manual','implied_transfer')),
   fx_rate_date TEXT NOT NULL CHECK (length(fx_rate_date) = 10),
   reporting_amount_minor INTEGER NOT NULL CHECK (abs(reporting_amount_minor) <= 1000000000000000),
@@ -249,7 +252,8 @@ CREATE TABLE sync_outbox (
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   next_attempt_at INTEGER,
   last_error_code TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  CHECK (parent_mutation_id IS NULL OR parent_mutation_id != mutation_id)
 ) STRICT;
 
 CREATE TABLE sync_inbox (
@@ -311,6 +315,7 @@ CREATE TABLE account_balance_cache (
 
 CREATE INDEX idx_accounts_ledger ON accounts(ledger_id);
 CREATE INDEX idx_categories_ledger ON categories(ledger_id);
+CREATE UNIQUE INDEX idx_categories_ledger_slug ON categories(ledger_id, slug) WHERE slug IS NOT NULL;
 CREATE INDEX idx_tx_ledger_date ON transactions(ledger_id, local_date DESC, id);
 CREATE INDEX idx_tx_merchant ON transactions(merchant_id);
 CREATE UNIQUE INDEX idx_tx_recurring_occ ON transactions(recurring_occurrence_id) WHERE recurring_occurrence_id IS NOT NULL;

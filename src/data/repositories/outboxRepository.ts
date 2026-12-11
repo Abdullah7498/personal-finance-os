@@ -11,7 +11,7 @@
  *  - Never sends data over the network in M3 (local-only mode compatible).
  */
 import type { HlcString } from '@/core/hlc';
-import type { Uuid } from '@/core/ids';
+import { utf8Encode, type Uuid } from '@/core/ids';
 import { canonicalJsonStringify, type RepositoryContext } from '@/data/repositories/context';
 
 export type OutboxScopeType = 'user' | 'ledger';
@@ -55,6 +55,19 @@ export interface EnqueueMutationInput {
 const NON_COALESCING_ENTITIES = new Set(['transaction', 'goal_contribution']);
 export const DEFAULT_OUTBOX_BATCH_LIMIT = 100;
 export const DEFAULT_OUTBOX_BATCH_MAX_BYTES = 512 * 1024;
+export const OUTBOX_BACKOFF_BASE_MS = 2_000;
+export const OUTBOX_BACKOFF_CAP_MS = 300_000;
+
+/**
+ * Computes full-jitter exponential backoff (sync-protocol.md §9.4):
+ * base 2 s, ×2 per attempt, capped at 5 min. `randomUnit` must be in [0, 1].
+ */
+export function computeOutboxBackoffMs(attempts: number, randomUnit: number): number {
+  const safeAttempts = Math.max(1, Math.floor(attempts));
+  const boundedUnit = Math.min(1, Math.max(0, randomUnit));
+  const expCap = Math.min(OUTBOX_BACKOFF_CAP_MS, OUTBOX_BACKOFF_BASE_MS * 2 ** (safeAttempts - 1));
+  return Math.floor(expCap * boundedUnit);
+}
 
 interface RawOutboxRow extends Record<string, unknown> {
   seq: number;
@@ -134,8 +147,13 @@ export class OutboxRepository {
       latestRow.status === 'pending';
 
     if (canCoalesce && latestRow) {
-      // Insert + delete of a never-synced non-financial entity cancels out cleanly.
-      if (latestRow.base_version === null && input.op === 'delete') {
+      // Insert + delete of a never-synced non-financial entity cancels out ONLY when
+      // there is no earlier in_flight/chained parent mutation still pending on the server.
+      if (
+        latestRow.base_version === null &&
+        latestRow.parent_mutation_id === null &&
+        input.op === 'delete'
+      ) {
         driver.run('DELETE FROM sync_outbox WHERE seq = ?;', [latestRow.seq]);
         return null;
       }
@@ -212,6 +230,9 @@ export class OutboxRepository {
     const maxCount = options?.maxCount ?? DEFAULT_OUTBOX_BATCH_LIMIT;
     const maxBytes = options?.maxBytes ?? DEFAULT_OUTBOX_BATCH_MAX_BYTES;
     const now = options?.nowMs ?? this.ctx.nowMs();
+    if (maxCount <= 0 || maxBytes <= 0) {
+      return [];
+    }
 
     const rows = this.ctx.driver.getAll<RawOutboxRow>(
       'SELECT * FROM sync_outbox ORDER BY seq ASC;',
@@ -247,7 +268,7 @@ export class OutboxRepository {
         continue;
       }
 
-      const estimatedBytes = row.data.length + 256;
+      const estimatedBytes = utf8Encode(row.data).length + 256;
       if (batch.length > 0 && accumulatedBytes + estimatedBytes > maxBytes) {
         break;
       }
@@ -294,22 +315,22 @@ export class OutboxRepository {
     });
   }
 
-  markRetryableFailure(mutationId: Uuid, errorCode: string, nextAttemptAt: number): void {
-    this.ctx.driver.run(
+  markRetryableFailure(mutationId: Uuid, errorCode: string, nextAttemptAt: number): number {
+    return this.ctx.driver.run(
       `UPDATE sync_outbox
        SET status = 'pending', attempts = attempts + 1, next_attempt_at = ?, last_error_code = ?
-       WHERE mutation_id = ?;`,
+       WHERE mutation_id = ? AND status IN ('pending', 'in_flight');`,
       [nextAttemptAt, errorCode, mutationId],
-    );
+    ).changes;
   }
 
-  markRejected(mutationId: Uuid, errorCode: string): void {
-    this.ctx.driver.run(
+  markRejected(mutationId: Uuid, errorCode: string): number {
+    return this.ctx.driver.run(
       `UPDATE sync_outbox
-       SET status = 'rejected', attempts = attempts + 1, last_error_code = ?
-       WHERE mutation_id = ?;`,
+       SET status = 'rejected', attempts = attempts + 1, next_attempt_at = NULL, last_error_code = ?
+       WHERE mutation_id = ? AND status IN ('pending', 'in_flight');`,
       [errorCode, mutationId],
-    );
+    ).changes;
   }
 
   recoverStuckInFlight(): number {

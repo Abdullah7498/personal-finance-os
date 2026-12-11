@@ -13,7 +13,12 @@ export class ExpoSqliteDriver implements SqlDriver {
   private txDepth = 0;
 
   constructor(dbFileName: string) {
-    this.db = openDatabaseSync(dbFileName, { enableChangeListener: true });
+    // Always request a dedicated native SQLite handle (useNewConnection: true) so
+    // expo-sqlite never hands back an already-keyed cached connection across closes or reloads.
+    this.db = openDatabaseSync(dbFileName, {
+      enableChangeListener: true,
+      useNewConnection: true,
+    });
   }
 
   private assertOpen(): void {

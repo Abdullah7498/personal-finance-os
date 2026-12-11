@@ -68,6 +68,18 @@ export function runMigrations(
     }
   }
 
+  // Fail closed on schema downgrade / unknown higher-version migrations already applied on disk.
+  const knownVersions = new Set(migrations.map((m) => m.version));
+  for (const existing of applied) {
+    if (!knownVersions.has(existing.version)) {
+      throw new MigrationError(
+        existing.version,
+        existing.name,
+        'Database contains an unknown or newer migration version (schema downgrade refused).',
+      );
+    }
+  }
+
   // Verify checksums of already-applied migrations to detect tampering/drift.
   for (const migration of migrations) {
     const existing = appliedByVersion.get(migration.version);

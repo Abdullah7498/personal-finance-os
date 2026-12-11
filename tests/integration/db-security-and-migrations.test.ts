@@ -8,12 +8,15 @@ import {
   DatabaseDecryptionError,
   DatabaseIdentityMismatchError,
   InvalidDatabaseKeyError,
+  KeystoreInvalidatedError,
   MigrationError,
   MissingDatabaseKeyError,
+  SecureStoreUnavailableError,
   SqlCipherUnavailableError,
   openEncryptedDatabase,
   resolveDbDescriptor,
   sha256Hex,
+  type SecureKeyStore,
 } from '@/data/db';
 import { LOCAL_MIGRATIONS, getAppliedMigrations, type LocalMigration } from '@/data/migrations';
 import { AccountRepository, LedgerRepository, createRepositoryContext } from '@/data/repositories';
@@ -321,6 +324,218 @@ describe('M3.1 / M3.2 / M3.5: Encrypted DB lifecycle, isolation, security & migr
       handle.driver.run('DELETE FROM transaction_revisions WHERE id = ?;', [revId]),
     ).toThrow(/cannot be deleted/i);
 
+    // Tightened SQLite CHECK constraints: credit_limit_minor on cash account, self-parent category, self-parent outbox
+    expect(() =>
+      handle.driver.run(
+        `INSERT INTO accounts (id, ledger_id, name, kind, currency_code, credit_limit_minor, created_at, updated_at, origin_device_id)
+         VALUES (?, ?, 'Bad Cash', 'cash', 'PKR', 5000, 1000, 1000, ?);`,
+        [uuidv7(), ledger.id, ctx.deviceId],
+      ),
+    ).toThrow(/CHECK/i);
+
+    const selfCatId = uuidv7();
+    expect(() =>
+      handle.driver.run(
+        `INSERT INTO categories (id, ledger_id, name, kind, parent_id, created_at, updated_at, origin_device_id)
+         VALUES (?, ?, 'Self Parent', 'expense', ?, 1000, 1000, ?);`,
+        [selfCatId, ledger.id, selfCatId, ctx.deviceId],
+      ),
+    ).toThrow(/CHECK/i);
+
+    const selfMutId = uuidv7();
+    expect(() =>
+      handle.driver.run(
+        `INSERT INTO sync_outbox (mutation_id, parent_mutation_id, scope_type, scope_id, entity, entity_id, op, hlc, changed_fields, data, created_at)
+         VALUES (?, ?, 'ledger', ?, 'transaction', ?, 'upsert', '001765428710123-00000-0000000000000000', '[]', '{}', 1000);`,
+        [selfMutId, selfMutId, ledger.id, txId],
+      ),
+    ).toThrow(/CHECK/i);
+
     handle.close();
+  });
+
+  it('executes PRAGMA key strictly before any other SQL/PRAGMA and serializes concurrent first opens', async () => {
+    const drivers: NodeSqliteTestDriver[] = [];
+    const trackedFactory = (dbFileName: string) => {
+      const driver = new NodeSqliteTestDriver(dbFileName, {
+        baseDir: tmpDir,
+        simulateSqlCipher: true,
+        keyRegistry,
+      });
+      drivers.push(driver);
+      return driver;
+    };
+
+    // Simulate slow async SecureStore to expose first-launch race conditions if unserialized
+    const slowKeyStore: SecureKeyStore = {
+      async getItem(alias) {
+        await new Promise((r) => setTimeout(r, 15));
+        return keyStore.getItem(alias);
+      },
+      async setItem(alias, value) {
+        await new Promise((r) => setTimeout(r, 15));
+        return keyStore.setItem(alias, value);
+      },
+      async deleteItem(alias) {
+        return keyStore.deleteItem(alias);
+      },
+    };
+
+    const [h1, h2] = await Promise.all([
+      openEncryptedDatabase({
+        identity: { mode: 'local' },
+        driverFactory: trackedFactory,
+        keyStore: slowKeyStore,
+        fileInspector,
+        randomBytes: defaultSecureRandomBytes,
+      }),
+      openEncryptedDatabase({
+        identity: { mode: 'local' },
+        driverFactory: trackedFactory,
+        keyStore: slowKeyStore,
+        fileInspector,
+        randomBytes: defaultSecureRandomBytes,
+      }),
+    ]);
+
+    expect(drivers).toHaveLength(2);
+    expect(drivers[0]!.executedStatements[0]).toBe('PRAGMA key = <redacted>');
+    expect(drivers[1]!.executedStatements[0]).toBe('PRAGMA key = <redacted>');
+    expect(h1.runIntegrityCheck().ok).toBe(true);
+    expect(h2.runIntegrityCheck().ok).toBe(true);
+    h1.close();
+    h2.close();
+  });
+
+  it('handles full key lifecycle: WAL-only missing key, stale key on missing DB (reinstall), SecureStore unavailable, and keystore invalidation', async () => {
+    const desc = resolveDbDescriptor({ mode: 'local' });
+
+    // 1. WAL sidecar exists without key -> MissingDatabaseKeyError (never overwrites!)
+    fs.writeFileSync(path.join(tmpDir, `${desc.dbFileName}-wal`), Buffer.from('WAL_BYTES'));
+    await expect(
+      openEncryptedDatabase({
+        identity: { mode: 'local' },
+        driverFactory: makeFactory(true),
+        keyStore,
+        fileInspector,
+        randomBytes: defaultSecureRandomBytes,
+      }),
+    ).rejects.toThrow(MissingDatabaseKeyError);
+    fs.rmSync(path.join(tmpDir, `${desc.dbFileName}-wal`));
+
+    // 2. Stale key exists in SecureStore while DB file is missing (e.g., iOS reinstall) -> rotates to fresh 256-bit key
+    const staleKey = 'a'.repeat(64);
+    await keyStore.setItem(desc.dbKeyAlias, staleKey);
+    const rotatedHandle = await openEncryptedDatabase({
+      identity: { mode: 'local' },
+      driverFactory: makeFactory(true),
+      keyStore,
+      fileInspector,
+      randomBytes: defaultSecureRandomBytes,
+    });
+    const newKey = await keyStore.getItem(desc.dbKeyAlias);
+    expect(newKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(newKey).not.toBe(staleKey);
+    rotatedHandle.close();
+
+    // 3. Android reinstall (both DB files and SecureStore cleared) -> clean fresh creation
+    fs.rmSync(path.join(tmpDir, desc.dbFileName), { force: true });
+    fs.rmSync(path.join(tmpDir, `${desc.dbFileName}-wal`), { force: true });
+    fs.rmSync(path.join(tmpDir, `${desc.dbFileName}-shm`), { force: true });
+    keyRegistry.clear();
+    await keyStore.deleteItem(desc.dbKeyAlias);
+    const reinstalled = await openEncryptedDatabase({
+      identity: { mode: 'local' },
+      driverFactory: makeFactory(true),
+      keyStore,
+      fileInspector,
+      randomBytes: defaultSecureRandomBytes,
+    });
+    expect(reinstalled.runIntegrityCheck().ok).toBe(true);
+    reinstalled.close();
+
+    // 4. SecureStore unavailable -> SecureStoreUnavailableError (DB remains untouched)
+    const unavailableStore: SecureKeyStore = {
+      async getItem() {
+        throw new Error('SecureStore unavailable');
+      },
+      async setItem() {
+        throw new Error('SecureStore unavailable');
+      },
+      async deleteItem() {
+        throw new Error('SecureStore unavailable');
+      },
+    };
+    await expect(
+      openEncryptedDatabase({
+        identity: { mode: 'local' },
+        driverFactory: makeFactory(true),
+        keyStore: unavailableStore,
+        fileInspector,
+        randomBytes: defaultSecureRandomBytes,
+      }),
+    ).rejects.toThrow(SecureStoreUnavailableError);
+
+    // 5. Device keystore invalidated -> KeystoreInvalidatedError (existing DB preserved)
+    const invalidatedStore: SecureKeyStore = {
+      async getItem(alias) {
+        throw new KeystoreInvalidatedError(alias);
+      },
+      async setItem() {},
+      async deleteItem() {},
+    };
+    await expect(
+      openEncryptedDatabase({
+        identity: { mode: 'local' },
+        driverFactory: makeFactory(true),
+        keyStore: invalidatedStore,
+        fileInspector,
+        randomBytes: defaultSecureRandomBytes,
+      }),
+    ).rejects.toThrow(KeystoreInvalidatedError);
+
+    // Verify existing DB still opens cleanly once valid keystore is restored
+    const stillIntact = await openEncryptedDatabase({
+      identity: { mode: 'local' },
+      driverFactory: makeFactory(true),
+      keyStore,
+      fileInspector,
+      randomBytes: defaultSecureRandomBytes,
+    });
+    expect(stillIntact.runIntegrityCheck().ok).toBe(true);
+    stillIntact.close();
+  });
+
+  it('fails closed on schema downgrade when DB contains an unknown higher migration version', async () => {
+    const v3Migration: LocalMigration = {
+      version: 3,
+      name: '0003_future_feature',
+      checksumInput: 'v3_future',
+      up(driver) {
+        driver.exec('CREATE TABLE future_table (id TEXT PRIMARY KEY) STRICT;');
+      },
+    };
+
+    const upgraded = await openEncryptedDatabase({
+      identity: { mode: 'local' },
+      driverFactory: makeFactory(true),
+      keyStore,
+      fileInspector,
+      randomBytes: defaultSecureRandomBytes,
+      migrations: [...LOCAL_MIGRATIONS, v3Migration],
+    });
+    upgraded.close();
+
+    // Opening with an older app build that only knows [1, 2] must refuse schema downgrade
+    await expect(
+      openEncryptedDatabase({
+        identity: { mode: 'local' },
+        driverFactory: makeFactory(true),
+        keyStore,
+        fileInspector,
+        randomBytes: defaultSecureRandomBytes,
+        migrations: LOCAL_MIGRATIONS,
+      }),
+    ).rejects.toThrow(MigrationError);
   });
 });

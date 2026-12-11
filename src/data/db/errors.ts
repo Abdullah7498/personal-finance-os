@@ -3,6 +3,10 @@
  * Error messages NEVER include raw key material or sensitive financial values.
  */
 
+import { KeystoreInvalidatedError, SecureStoreUnavailableError } from '@/lib/securityErrors';
+
+export { KeystoreInvalidatedError, SecureStoreUnavailableError };
+
 export class MissingDatabaseKeyError extends Error {
   readonly dbSlug: string;
 

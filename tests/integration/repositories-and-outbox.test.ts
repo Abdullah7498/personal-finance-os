@@ -13,6 +13,8 @@ import {
   LedgerRepository,
   OutboxRepository,
   TransactionRepository,
+  canonicalJsonStringify,
+  computeOutboxBackoffMs,
   createRepositoryContext,
 } from '@/data/repositories';
 
@@ -405,6 +407,200 @@ describe('M3.3 & M3.4: Repositories, atomic transactions, outbox chaining & rest
       "SELECT value FROM sync_state WHERE key = 'hlc';",
     )?.value;
     expect(hlcAfter).toBe(hlcBefore);
+
+    handle.close();
+  });
+
+  it('enforces audit regressions: creditLimit update guard, category softDelete & re-seed safety, tx update/restore/cache-stale guards, and outbox in_flight delete/backoff/UTF-8 bounds', async () => {
+    let clock = 1_765_428_710_000;
+    const nextClock = () => {
+      clock += 10;
+      return clock;
+    };
+
+    const handle = await openLocal(nextClock);
+    const ctx = createRepositoryContext({
+      driver: handle.driver,
+      actorUserId: 'local',
+      nowMs: nextClock,
+    });
+    const outbox = new OutboxRepository(ctx);
+    const ledgers = new LedgerRepository(ctx, outbox);
+    const accounts = new AccountRepository(ctx, outbox);
+    const categories = new CategoryRepository(ctx, outbox);
+    const txs = new TransactionRepository(ctx, { accounts, categories, outbox });
+
+    const ledger = ledgers.bootstrapPersonalLedger();
+    categories.seedDefaults(ledger.id);
+
+    const cash = accounts.create({
+      ledgerId: ledger.id,
+      name: 'Cash',
+      kind: 'cash',
+      currency: 'PKR',
+    });
+    const card = accounts.create({
+      ledgerId: ledger.id,
+      name: 'Credit Card',
+      kind: 'credit_card',
+      currency: 'PKR',
+      creditLimitMinor: 100_000_00n,
+    });
+
+    // Regression: creditLimitMinor update forbidden on non-credit_card or negative on credit_card
+    expect(() => accounts.update(ledger.id, cash.id, { creditLimitMinor: 50_000_00n })).toThrow(
+      /credit_card/i,
+    );
+    expect(() => accounts.update(ledger.id, card.id, { creditLimitMinor: -1n })).toThrow(
+      RangeError,
+    );
+
+    // Regression: category softDelete guards + re-seeding after soft-deleting an unreferenced default
+    const groceriesId = deterministicCategoryId(ledger.id, 'expense.groceries');
+    const diningId = deterministicCategoryId(ledger.id, 'expense.dining');
+    const subDining = categories.create({
+      ledgerId: ledger.id,
+      name: 'Cafes',
+      kind: 'expense',
+      parentId: diningId,
+    });
+    // Depth > 2 forbidden
+    expect(() =>
+      categories.create({
+        ledgerId: ledger.id,
+        name: 'Espresso',
+        kind: 'expense',
+        parentId: subDining.id,
+      }),
+    ).toThrow(/depth of 2/i);
+    // Parent with active child cannot be soft-deleted
+    expect(() => categories.softDelete(ledger.id, diningId)).toThrow(ForeignKeyViolationError);
+
+    // Unreferenced default category can be soft-deleted, and subsequent seedDefaults() must not collide on PK
+    const educationId = deterministicCategoryId(ledger.id, 'expense.education');
+    categories.softDelete(ledger.id, educationId);
+    expect(categories.getById(ledger.id, educationId)).toBeNull();
+    expect(() => categories.seedDefaults(ledger.id)).not.toThrow();
+
+    // Seed an account_balance_cache row with stale = 0 to verify transaction writes mark it stale
+    handle.driver.run(
+      'INSERT INTO account_balance_cache (account_id, balance_minor, cleared_balance_minor, computed_through_version, stale) VALUES (?, 0, 0, 0, 0);',
+      [cash.id],
+    );
+
+    const pkrFx = createIdentityFxRate('PKR', '2026-12-11');
+    const exp = txs.createCategorized({
+      ledgerId: ledger.id,
+      type: 'expense',
+      occurredAt: '2026-12-11T10:00:00.000Z',
+      localDate: '2026-12-11',
+      timezone: 'Asia/Karachi',
+      accountId: cash.id,
+      fxRate: pkrFx,
+      lines: [{ categoryId: groceriesId, amountMinor: -500_00n }],
+    });
+
+    // Referenced category cannot be soft-deleted
+    expect(() => categories.softDelete(ledger.id, groceriesId)).toThrow(ForeignKeyViolationError);
+
+    // Balance cache marked stale atomically on transaction create
+    const cacheRow = handle.driver.getFirst<{ stale: number }>(
+      'SELECT stale FROM account_balance_cache WHERE account_id = ?;',
+      [cash.id],
+    );
+    expect(cacheRow?.stale).toBe(1);
+
+    // Transaction update blocks immutable source mutation and invalid timestamps
+    expect(() =>
+      txs.update(ledger.id, exp.aggregate.id, (cur) => ({ ...cur, source: 'import' })),
+    ).toThrow(/immutable/i);
+    expect(() =>
+      txs.update(ledger.id, exp.aggregate.id, (cur) => ({ ...cur, occurredAt: 'not-a-date' })),
+    ).toThrow(/occurredAt/i);
+
+    // Soft-delete is idempotent and blocks subsequent non-restore edits until explicitly restored
+    const deleted1 = txs.softDelete(ledger.id, exp.aggregate.id);
+    const revCountAfterDelete = txs.listRevisions(ledger.id, exp.aggregate.id).length;
+    const deleted2 = txs.softDelete(ledger.id, exp.aggregate.id);
+    expect(deleted2.revision).toBe(deleted1.revision);
+    expect(txs.listRevisions(ledger.id, exp.aggregate.id)).toHaveLength(revCountAfterDelete);
+
+    expect(() =>
+      txs.update(ledger.id, exp.aggregate.id, (cur) => ({ ...cur, description: 'Illegal edit' })),
+    ).toThrow(/soft-deleted/i);
+
+    const restored = txs.update(
+      ledger.id,
+      exp.aggregate.id,
+      (cur) => ({ ...cur, deletedAt: null }),
+      'restore',
+    );
+    expect(restored.aggregate.deletedAt).toBeNull();
+
+    // Regression: canonicalJsonStringify handles undefined inside arrays as valid RFC 8259 JSON
+    expect(canonicalJsonStringify({ b: 1, a: [1, undefined, 3], c: undefined })).toBe(
+      '{"a":[1,null,3],"b":1}',
+    );
+    expect(() => JSON.parse(canonicalJsonStringify([undefined]))).not.toThrow();
+
+    // Regression: non-financial in_flight create + pending edit + pending delete MUST NOT cancel delete!
+    const accInFlight = accounts.create({
+      ledgerId: ledger.id,
+      name: 'In-Flight Wallet',
+      kind: 'mobile_wallet',
+      currency: 'PKR',
+    });
+    const m1 = outbox
+      .listAll()
+      .find((e) => e.entity === 'account' && e.entityId === accInFlight.id)!;
+    outbox.markInFlight([m1.mutationId]);
+
+    // Pending edit while m1 is in_flight creates chained m2
+    accounts.update(ledger.id, accInFlight.id, { name: 'In-Flight Renamed' });
+    // Now delete while m1 is STILL in_flight -> must coalesce m2 into a delete, NEVER drop it!
+    accounts.softDelete(ledger.id, accInFlight.id);
+
+    const accOutbox = outbox
+      .listAll()
+      .filter((e) => e.entity === 'account' && e.entityId === accInFlight.id);
+    expect(accOutbox).toHaveLength(2);
+    expect(accOutbox[0]!.status).toBe('in_flight');
+    expect(accOutbox[1]!.op).toBe('delete');
+    expect(accOutbox[1]!.parentMutationId).toBe(m1.mutationId);
+
+    // Regression: markRetryableFailure cannot resurrect rejected entries; backoff defers until nextAttemptAt
+    const m2 = accOutbox[1]!;
+    outbox.markRetryableFailure(m2.mutationId, 'PF299', clock + 60_000);
+    expect(
+      outbox.listPendingBatch({ nowMs: clock }).some((e) => e.mutationId === m2.mutationId),
+    ).toBe(false);
+    outbox.markRejected(m2.mutationId, 'PF201');
+    expect(outbox.markRetryableFailure(m2.mutationId, 'PF299', clock + 1000)).toBe(0);
+    expect(outbox.getByMutationId(m2.mutationId)?.status).toBe('rejected');
+
+    // Backoff helper bounds (full jitter: 2s base, 5m cap)
+    expect(computeOutboxBackoffMs(1, 1)).toBe(2_000);
+    expect(computeOutboxBackoffMs(2, 0.5)).toBe(2_000);
+    expect(computeOutboxBackoffMs(20, 1)).toBe(300_000);
+    expect(computeOutboxBackoffMs(1, 0)).toBe(0);
+
+    // UTF-8 byte cap in listPendingBatch (multi-byte Urdu/emoji strings)
+    const unicodeTx = txs.createCategorized({
+      ledgerId: ledger.id,
+      type: 'expense',
+      occurredAt: '2026-12-11T12:00:00.000Z',
+      localDate: '2026-12-11',
+      timezone: 'Asia/Karachi',
+      accountId: cash.id,
+      fxRate: pkrFx,
+      notes: 'پاکستان روپے '.repeat(40), // multi-byte UTF-8 > UTF-16 length
+      lines: [{ categoryId: groceriesId, amountMinor: -100_00n }],
+    });
+    const smallByteBatch = outbox.listPendingBatch({ maxCount: 100, maxBytes: 700, nowMs: clock });
+    expect(smallByteBatch.length).toBeGreaterThanOrEqual(1);
+    expect(smallByteBatch.length).toBeLessThan(outbox.countPending());
+    expect(outbox.listPendingBatch({ maxCount: 0 })).toEqual([]);
+    expect(unicodeTx.aggregate.notes).toContain('پاکستان');
 
     handle.close();
   });

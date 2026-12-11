@@ -30,6 +30,7 @@ import {
   type TransactionValidationContext,
 } from '@/domain/transactions';
 import { minorUnitsToSqliteInt, sqliteIntToMinorUnits } from '@/data/db/driver';
+import { ForeignKeyViolationError } from '@/data/db/errors';
 import { AccountRepository } from '@/data/repositories/accountRepository';
 import { CategoryRepository } from '@/data/repositories/categoryRepository';
 import {
@@ -328,7 +329,43 @@ export class TransactionRepository {
     });
   }
 
+  private assertSameLedgerReferences(aggregate: TransactionAggregate): void {
+    if (aggregate.merchantId !== null) {
+      const merchant = this.ctx.driver.getFirst<{ ledger_id: string }>(
+        'SELECT ledger_id FROM merchants WHERE id = ?;',
+        [aggregate.merchantId],
+      );
+      if (!merchant || merchant.ledger_id !== aggregate.ledgerId) {
+        throw new ForeignKeyViolationError(
+          `Merchant ${aggregate.merchantId} does not belong to ledger ${aggregate.ledgerId}.`,
+        );
+      }
+    }
+
+    for (const tagId of aggregate.tagIds) {
+      const tag = this.ctx.driver.getFirst<{ ledger_id: string }>(
+        'SELECT ledger_id FROM tags WHERE id = ? AND deleted_at IS NULL;',
+        [tagId],
+      );
+      if (!tag || tag.ledger_id !== aggregate.ledgerId) {
+        throw new ForeignKeyViolationError(
+          `Tag ${tagId} does not exist or does not belong to ledger ${aggregate.ledgerId}.`,
+        );
+      }
+    }
+  }
+
+  private markBalanceCacheStale(accountIds: Iterable<Uuid>): void {
+    const unique = new Set(accountIds);
+    for (const accountId of unique) {
+      this.ctx.driver.run('UPDATE account_balance_cache SET stale = 1 WHERE account_id = ?;', [
+        accountId,
+      ]);
+    }
+  }
+
   private persistNewAggregate(aggregate: TransactionAggregate): StoredTransaction {
+    this.assertSameLedgerReferences(aggregate);
     const now = this.ctx.nowMs();
     const hlc = tickPersistedHlc(this.ctx);
     const mutationId = this.ctx.nextUuid();
@@ -365,6 +402,7 @@ export class TransactionRepository {
     );
 
     this.writeLinesAndTags(aggregate);
+    this.markBalanceCacheStale(aggregate.lines.map((l) => l.accountId));
 
     const wirePayload = serializeAggregateWirePayload(aggregate, now, now, this.ctx.deviceId);
     const changedFields = [
@@ -637,9 +675,26 @@ export class TransactionRepository {
       if (candidate.id !== existing.aggregate.id || candidate.ledgerId !== ledgerId) {
         throw new Error('Cannot mutate transaction id or ledgerId during update.');
       }
+      if (
+        candidate.source !== existing.aggregate.source ||
+        candidate.recurringOccurrenceId !== existing.aggregate.recurringOccurrenceId
+      ) {
+        throw new Error(
+          'Cannot mutate immutable transaction source or recurringOccurrenceId during update.',
+        );
+      }
+      if (existing.aggregate.deletedAt !== null && reason !== 'restore') {
+        throw new Error(
+          'Cannot edit a soft-deleted transaction without explicitly restoring it first.',
+        );
+      }
+      if (reason === 'restore' && candidate.deletedAt !== null) {
+        throw new Error('Restoring a transaction requires setting deletedAt to null.');
+      }
 
       const validationCtx = this.buildValidationContext(ledgerId, transactionId);
       assertValidTransactionAggregate(candidate, validationCtx);
+      this.assertSameLedgerReferences(candidate);
 
       const changedFields = diffChangedFields(existing.aggregate, candidate);
       if (changedFields.length === 0) {
@@ -651,7 +706,13 @@ export class TransactionRepository {
       const mutationId = this.ctx.nextUuid();
       const nextRevision = existing.revision + 1;
       const occurredAtMs = Date.parse(candidate.occurredAt);
+      if (!Number.isSafeInteger(occurredAtMs)) {
+        throw new Error(`Invalid ISO occurredAt timestamp: "${candidate.occurredAt}"`);
+      }
       const deletedAtMs = candidate.deletedAt === null ? null : Date.parse(candidate.deletedAt);
+      if (deletedAtMs !== null && !Number.isSafeInteger(deletedAtMs)) {
+        throw new Error(`Invalid ISO deletedAt timestamp: "${candidate.deletedAt ?? ''}"`);
+      }
 
       this.ctx.driver.run(
         `UPDATE transactions
@@ -679,6 +740,10 @@ export class TransactionRepository {
       );
 
       this.writeLinesAndTags(candidate);
+      this.markBalanceCacheStale([
+        ...existing.aggregate.lines.map((l) => l.accountId),
+        ...candidate.lines.map((l) => l.accountId),
+      ]);
 
       const wirePayload = serializeAggregateWirePayload(
         candidate,
@@ -721,13 +786,22 @@ export class TransactionRepository {
   }
 
   softDelete(ledgerId: Uuid, transactionId: Uuid): StoredTransaction {
-    const deletedIso = new Date(this.ctx.nowMs()).toISOString();
-    return this.update(
-      ledgerId,
-      transactionId,
-      (cur) => ({ ...cur, deletedAt: deletedIso }),
-      'delete',
-    );
+    return this.ctx.driver.withImmediateTransaction(() => {
+      const existing = this.getById(ledgerId, transactionId, { includeDeleted: true });
+      if (!existing) {
+        throw new Error(`Transaction ${transactionId} not found in ledger ${ledgerId}.`);
+      }
+      if (existing.aggregate.deletedAt !== null) {
+        return existing;
+      }
+      const deletedIso = new Date(this.ctx.nowMs()).toISOString();
+      return this.update(
+        ledgerId,
+        transactionId,
+        (cur) => ({ ...cur, deletedAt: deletedIso }),
+        'delete',
+      );
+    });
   }
 
   getById(

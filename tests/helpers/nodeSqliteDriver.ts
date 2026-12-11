@@ -33,6 +33,7 @@ export class NodeSqliteTestDriver implements SqlDriver {
   private suppliedKey: string | null = null;
   private closed = false;
   private txDepth = 0;
+  readonly executedStatements: string[] = [];
 
   constructor(dbFileName: string, options: NodeSqliteDriverOptions) {
     fs.mkdirSync(options.baseDir, { recursive: true });
@@ -52,11 +53,12 @@ export class NodeSqliteTestDriver implements SqlDriver {
     if (!this.simulateSqlCipher) {
       return;
     }
+    if (this.suppliedKey === null) {
+      throw new Error('SQLCipher key pragma was not executed before database access');
+    }
     const expected = this.keyRegistry.get(this.dbPath);
     if (expected === undefined) {
-      if (this.suppliedKey) {
-        this.keyRegistry.set(this.dbPath, this.suppliedKey);
-      }
+      this.keyRegistry.set(this.dbPath, this.suppliedKey);
       return;
     }
     if (this.suppliedKey !== expected) {
@@ -69,9 +71,11 @@ export class NodeSqliteTestDriver implements SqlDriver {
     const trimmed = sql.trim();
     const keyMatch = KEY_PRAGMA_REGEX.exec(trimmed);
     if (keyMatch) {
+      this.executedStatements.push('PRAGMA key = <redacted>');
       this.suppliedKey = keyMatch[1]!.toLowerCase();
       return;
     }
+    this.executedStatements.push(trimmed);
     this.assertKeyMatchesIfCipherActive();
     this.db.exec(sql);
   }
@@ -92,6 +96,7 @@ export class NodeSqliteTestDriver implements SqlDriver {
     params: readonly SqlBindValue[] = [],
   ): T | null {
     this.assertOpen();
+    this.executedStatements.push(sql.trim());
     if (/^PRAGMA\s+cipher_version;?\s*$/i.test(sql.trim())) {
       return this.simulateSqlCipher
         ? ({ cipher_version: '4.6.1 community (test)' } as unknown as T)
@@ -199,6 +204,11 @@ export class FsDatabaseFileInspector implements DatabaseFileInspector {
   }
 
   async exists(dbFileName: string): Promise<boolean> {
-    return fs.existsSync(path.join(this.baseDir, dbFileName));
+    for (const suffix of ['', '-wal', '-journal']) {
+      if (fs.existsSync(path.join(this.baseDir, `${dbFileName}${suffix}`))) {
+        return true;
+      }
+    }
+    return false;
   }
 }

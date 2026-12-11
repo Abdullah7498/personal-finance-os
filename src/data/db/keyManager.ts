@@ -8,8 +8,14 @@
  *    (throw MissingDatabaseKeyError; never regenerate over an existing DB).
  */
 import type { DatabaseFileInspector, RandomBytesSource, SecureKeyStore } from '@/data/db/driver';
-import { InvalidDatabaseKeyError, MissingDatabaseKeyError } from '@/data/db/errors';
+import {
+  InvalidDatabaseKeyError,
+  KeystoreInvalidatedError,
+  MissingDatabaseKeyError,
+  SecureStoreUnavailableError,
+} from '@/data/db/errors';
 import type { DbDescriptor } from '@/data/db/identity';
+import { logger } from '@/lib/logger';
 
 const RAW_HEX_KEY_REGEX = /^[0-9a-f]{64}$/;
 export const DB_KEY_BYTES = 32;
@@ -62,21 +68,63 @@ export class DatabaseKeyManager {
 
   /**
    * Retrieves the existing 256-bit key for `descriptor`, or generates & stores a new key
-   * ONLY if the database file does not yet exist on disk.
+   * ONLY if no database file (or WAL/journal sidecar) exists on disk.
+   *
+   * - Existing DB + missing key -> throws MissingDatabaseKeyError (never overwrites).
+   * - Missing DB + stale key (e.g. iOS Keychain surviving app reinstall) -> rotates to a fresh key.
+   * - Keystore unavailable / invalidated -> fails closed with typed error.
    */
   async getOrCreateKey(descriptor: DbDescriptor): Promise<string> {
-    const existing = await this.keyStore.getItem(descriptor.dbKeyAlias);
-    if (existing !== null) {
-      return assertValidHexKey(existing);
+    let existing: string | null;
+    try {
+      existing = await this.keyStore.getItem(descriptor.dbKeyAlias);
+    } catch (err) {
+      if (
+        err instanceof KeystoreInvalidatedError ||
+        err instanceof SecureStoreUnavailableError ||
+        err instanceof InvalidDatabaseKeyError
+      ) {
+        throw err;
+      }
+      throw new SecureStoreUnavailableError('Unable to read database key from secure storage.');
     }
 
     const dbAlreadyExists = await this.fileInspector.exists(descriptor.dbFileName);
+
+    if (existing !== null) {
+      const validExisting = assertValidHexKey(existing);
+      if (dbAlreadyExists) {
+        return validExisting;
+      }
+
+      // Database file does not exist on disk (e.g. fresh iOS reinstall where Keychain persisted):
+      // rotate to a fresh 256-bit key rather than reusing an orphaned key.
+      const rotatedKey = generateHexKey(this.randomBytes);
+      try {
+        await this.keyStore.setItem(descriptor.dbKeyAlias, rotatedKey);
+      } catch (err) {
+        if (err instanceof KeystoreInvalidatedError || err instanceof SecureStoreUnavailableError) {
+          throw err;
+        }
+        throw new SecureStoreUnavailableError('Unable to rotate database key in secure storage.');
+      }
+      logger.info('db.key', 'key_rotated_missing_db', { dbSlug: descriptor.dbSlug });
+      return rotatedKey;
+    }
+
     if (dbAlreadyExists) {
       throw new MissingDatabaseKeyError(descriptor.dbSlug);
     }
 
     const freshKey = generateHexKey(this.randomBytes);
-    await this.keyStore.setItem(descriptor.dbKeyAlias, freshKey);
+    try {
+      await this.keyStore.setItem(descriptor.dbKeyAlias, freshKey);
+    } catch (err) {
+      if (err instanceof KeystoreInvalidatedError || err instanceof SecureStoreUnavailableError) {
+        throw err;
+      }
+      throw new SecureStoreUnavailableError('Unable to store database key in secure storage.');
+    }
     return freshKey;
   }
 

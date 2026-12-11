@@ -9,6 +9,7 @@ import * as SQLite from 'expo-sqlite';
 
 import type { RandomBytesProvider } from '@/core/ids';
 import { SecureRandomUnavailableError } from '@/core/ids';
+import { KeystoreInvalidatedError, SecureStoreUnavailableError } from '@/lib/securityErrors';
 
 export interface PlatformSecureKeyStore {
   getItem(alias: string): Promise<string | null>;
@@ -20,17 +21,54 @@ const SECURE_STORE_OPTIONS: SecureStore.SecureStoreOptions = {
   keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
 };
 
+function isKeystoreInvalidationError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /KeyPermanentlyInvalidated|AEADBadTag|BadPadding|Could not decrypt|KeyStore|unrecoverable/i.test(
+    msg,
+  );
+}
+
+async function assertSecureStoreAvailable(): Promise<void> {
+  if (typeof SecureStore.isAvailableAsync === 'function') {
+    const available = await SecureStore.isAvailableAsync();
+    if (!available) {
+      throw new SecureStoreUnavailableError();
+    }
+  }
+}
+
 export class ExpoSecureKeyStore implements PlatformSecureKeyStore {
   async getItem(alias: string): Promise<string | null> {
-    return SecureStore.getItemAsync(alias, SECURE_STORE_OPTIONS);
+    await assertSecureStoreAvailable();
+    try {
+      return await SecureStore.getItemAsync(alias, SECURE_STORE_OPTIONS);
+    } catch (err) {
+      if (isKeystoreInvalidationError(err)) {
+        throw new KeystoreInvalidatedError(alias);
+      }
+      throw new SecureStoreUnavailableError('Failed to read key from platform secure storage.');
+    }
   }
 
   async setItem(alias: string, value: string): Promise<void> {
-    await SecureStore.setItemAsync(alias, value, SECURE_STORE_OPTIONS);
+    await assertSecureStoreAvailable();
+    try {
+      await SecureStore.setItemAsync(alias, value, SECURE_STORE_OPTIONS);
+    } catch (err) {
+      if (isKeystoreInvalidationError(err)) {
+        throw new KeystoreInvalidatedError(alias);
+      }
+      throw new SecureStoreUnavailableError('Failed to persist key in platform secure storage.');
+    }
   }
 
   async deleteItem(alias: string): Promise<void> {
-    await SecureStore.deleteItemAsync(alias, SECURE_STORE_OPTIONS);
+    await assertSecureStoreAvailable();
+    try {
+      await SecureStore.deleteItemAsync(alias, SECURE_STORE_OPTIONS);
+    } catch {
+      throw new SecureStoreUnavailableError('Failed to delete key from platform secure storage.');
+    }
   }
 }
 
@@ -48,16 +86,22 @@ export const expoRandomBytes: RandomBytesProvider = (byteLength: number): Uint8A
 };
 
 /**
- * Checks whether a SQLite database file already exists inside expo-sqlite's default directory.
+ * Checks whether a SQLite database file (or its WAL/journal sidecars) already exists
+ * inside expo-sqlite's default directory.
  */
 export class ExpoDatabaseFileInspector {
   async exists(dbFileName: string): Promise<boolean> {
     const baseDir = SQLite.defaultDatabaseDirectory;
     const normalizedBase = baseDir.endsWith('/') ? baseDir : `${baseDir}/`;
-    const fileUri = normalizedBase.startsWith('file://')
-      ? `${normalizedBase}${dbFileName}`
-      : `file://${normalizedBase}${dbFileName}`;
-    const file = new FileSystem.File(fileUri);
-    return file.exists;
+    const prefix = normalizedBase.startsWith('file://')
+      ? normalizedBase
+      : `file://${normalizedBase}`;
+    for (const suffix of ['', '-wal', '-journal']) {
+      const file = new FileSystem.File(`${prefix}${dbFileName}${suffix}`);
+      if (file.exists) {
+        return true;
+      }
+    }
+    return false;
   }
 }

@@ -69,11 +69,11 @@ Every dependency, cloud service, build tool, and distribution channel must satis
 
 ## 2. Data, financial integrity & sync
 
-### ADR-0008: Local-first SQLite (SQLCipher + Drizzle) with always-on outbox
-- **Status:** Accepted
-- **Decision:** Store all app data locally in an encrypted SQLite database (`expo-sqlite` with `useSQLCipher: true`, `STRICT` tables, `CHECK` constraints) accessed through **Drizzle ORM** and reactive `useLiveQuery` reads. Every mutation commits domain rows, provisional revisions, HLC ticks, and an outbox entry in one `BEGIN IMMEDIATE` transaction — **including in local-only mode**. The outbox does not drain until the user signs in.
-- **Rationale:** Instant offline UX, encrypted financial data at rest, zero TanStack Query cache duplication (SQLite live queries *are* the state; Zustand holds ephemeral UI state only), and lossless history preservation if a local-only user later claims a cloud account.
-- **Consequences:** Local DB grows a compact outbox while local-only (coalesced for non-financial entities; preserved per-edit for financial entities).
+### ADR-0008: Local-first SQLite (SQLCipher + direct typed SQL driver) with always-on outbox
+- **Status:** Accepted *(refined during M3 audit — replaces Drizzle ORM with direct typed `SqlDriver`)*
+- **Decision:** Store all app data locally in an encrypted SQLite database (`expo-sqlite` with `useSQLCipher: true`, `useNewConnection: true`, `enableChangeListener: true`, `STRICT` tables, `CHECK` constraints) accessed through a lightweight, strictly typed **`SqlDriver` + versioned SQL migration runner + typed repositories** (with reactive UI reads driven by `expo-sqlite`'s `addDatabaseChangeListener` in UI milestones). Do not introduce Drizzle ORM. Every mutation commits domain rows, provisional revisions, HLC ticks, cache staleness flags, and an outbox entry in one `BEGIN IMMEDIATE` transaction — **including in local-only mode**. The outbox does not drain until the user signs in.
+- **Rationale:** Instant offline UX, encrypted financial data at rest, full explicit control over SQLCipher `PRAGMA key` ordering, `STRICT` DDL, `CHECK` constraints, triggers, and `BEGIN IMMEDIATE` / `SAVEPOINT` semantics, plus direct Node 22 `node:sqlite` integration testability with zero ORM codegen overhead or extra dependencies.
+- **Consequences:** Local DB grows a compact outbox while local-only (coalesced for non-financial entities; preserved per-edit for financial entities). Schema changes are authored as explicit, checksum-verified TypeScript/SQL migrations in `src/data/migrations/`.
 
 ### ADR-0009: Client-side free FX providers with immutable per-line snapshots
 - **Status:** Accepted *(refines Stage 1 proposal)*

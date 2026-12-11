@@ -15,8 +15,10 @@ export {
   DatabaseIdentityMismatchError,
   ForeignKeyViolationError,
   InvalidDatabaseKeyError,
+  KeystoreInvalidatedError,
   MigrationError,
   MissingDatabaseKeyError,
+  SecureStoreUnavailableError,
   SqlCipherUnavailableError,
 } from './errors';
 export { resolveDbDescriptor } from './identity';

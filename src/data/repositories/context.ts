@@ -28,7 +28,9 @@ export function canonicalJsonStringify(value: unknown): string {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJsonStringify(item)).join(',')}]`;
+    return `[${value
+      .map((item) => (item === undefined ? 'null' : canonicalJsonStringify(item)))
+      .join(',')}]`;
   }
   const obj = value as Record<string, unknown>;
   const keys = Object.keys(obj).sort();

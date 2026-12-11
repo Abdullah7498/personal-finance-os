@@ -278,6 +278,14 @@ export class AccountRepository {
 
       const nextCreditLimit =
         patch.creditLimitMinor !== undefined ? patch.creditLimitMinor : existing.creditLimitMinor;
+      if (nextCreditLimit !== null) {
+        if (existing.kind !== 'credit_card') {
+          throw new Error('creditLimitMinor is only allowed for credit_card accounts.');
+        }
+        if (nextCreditLimit < 0n) {
+          throw new RangeError('creditLimitMinor must be non-negative.');
+        }
+      }
       const now = this.ctx.nowMs();
       const hlc = tickPersistedHlc(this.ctx);
       const mutationId = this.ctx.nextUuid();

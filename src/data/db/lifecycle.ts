@@ -73,10 +73,37 @@ function readSinglePragmaString(driver: SqlDriver, pragmaSql: string): string | 
   return str.length > 0 ? str : null;
 }
 
+const openQueuesBySlug = new Map<string, Promise<unknown>>();
+
+function serializeBySlug<T>(dbSlug: string, task: () => Promise<T>): Promise<T> {
+  const previous = openQueuesBySlug.get(dbSlug) ?? Promise.resolve();
+  const next = previous.then(task);
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  openQueuesBySlug.set(dbSlug, tail);
+  void tail.then(() => {
+    if (openQueuesBySlug.get(dbSlug) === tail) {
+      openQueuesBySlug.delete(dbSlug);
+    }
+  });
+  return next;
+}
+
 export async function openEncryptedDatabase(
   options: OpenEncryptedDatabaseOptions,
 ): Promise<EncryptedDatabaseHandle> {
   const descriptor = resolveDbDescriptor(options.identity);
+  return serializeBySlug(descriptor.dbSlug, () =>
+    openEncryptedDatabaseInternal(descriptor, options),
+  );
+}
+
+async function openEncryptedDatabaseInternal(
+  descriptor: DbDescriptor,
+  options: OpenEncryptedDatabaseOptions,
+): Promise<EncryptedDatabaseHandle> {
   const requireSqlCipher = options.requireSqlCipher ?? true;
 
   const keyManager = new DatabaseKeyManager({
@@ -105,8 +132,14 @@ export async function openEncryptedDatabase(
       throw new DatabaseDecryptionError(descriptor.dbSlug);
     }
 
-    // 4. Configure WAL, busy timeout, and strictly verify foreign_keys enforcement.
-    driver.exec('PRAGMA journal_mode = WAL;');
+    // 4. Configure WAL, secure_delete, busy timeout, and strictly verify WAL + foreign_keys.
+    const journalMode = readSinglePragmaString(driver, 'PRAGMA journal_mode = WAL;');
+    if (journalMode?.toLowerCase() !== 'wal') {
+      throw new DatabaseCorruptionError(
+        `Failed to enable SQLite WAL mode (got "${journalMode ?? 'null'}").`,
+      );
+    }
+    driver.exec('PRAGMA secure_delete = ON;');
     driver.exec('PRAGMA busy_timeout = 5000;');
     driver.exec('PRAGMA foreign_keys = ON;');
 
@@ -124,34 +157,36 @@ export async function openEncryptedDatabase(
     // 6. Execute versioned transactional migrations.
     runMigrations(driver, options.migrations, options.nowMs);
 
-    // 7. Enforce per-user identity isolation guard inside sync_state.
-    const existingOwner = driver.getFirst<{ value: string }>(
-      "SELECT value FROM sync_state WHERE key = 'owner_user_id';",
-    );
-    if (!existingOwner) {
-      driver.run("INSERT INTO sync_state (key, value) VALUES ('owner_user_id', ?);", [
-        descriptor.ownerTag,
-      ]);
-    } else if (existingOwner.value !== descriptor.ownerTag) {
-      throw new DatabaseIdentityMismatchError(descriptor.ownerTag, existingOwner.value);
-    }
+    // 7 & 8. Atomically verify per-user identity isolation guard and recover stuck in_flight outbox rows.
+    const recoveredInFlightCount = driver.withImmediateTransaction(() => {
+      const existingOwner = driver.getFirst<{ value: string }>(
+        "SELECT value FROM sync_state WHERE key = 'owner_user_id';",
+      );
+      if (!existingOwner) {
+        driver.run("INSERT INTO sync_state (key, value) VALUES ('owner_user_id', ?);", [
+          descriptor.ownerTag,
+        ]);
+      } else if (existingOwner.value !== descriptor.ownerTag) {
+        throw new DatabaseIdentityMismatchError(descriptor.ownerTag, existingOwner.value);
+      }
 
-    // 8. Startup crash recovery: reset any outbox entries stuck in 'in_flight' back to 'pending'.
-    const recovery = driver.run(
-      "UPDATE sync_outbox SET status = 'pending' WHERE status = 'in_flight';",
-    );
+      const recovery = driver.run(
+        "UPDATE sync_outbox SET status = 'pending' WHERE status = 'in_flight';",
+      );
+      return recovery.changes;
+    });
 
     logger.info('db.lifecycle', 'db_opened', {
       dbSlug: descriptor.dbSlug,
       cipherActive: Boolean(cipherVersion),
-      recoveredInFlightCount: recovery.changes,
+      recoveredInFlightCount,
     });
 
     return {
       descriptor,
       driver,
       cipherVersion,
-      recoveredInFlightCount: recovery.changes,
+      recoveredInFlightCount,
       runIntegrityCheck(): IntegrityCheckResult {
         const rows = driver.getAll<Record<string, unknown>>('PRAGMA integrity_check;');
         const messages = rows.map((r) => String(Object.values(r)[0] ?? ''));

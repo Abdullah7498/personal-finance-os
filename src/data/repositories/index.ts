@@ -6,8 +6,11 @@ export {
 } from './context';
 export type { RepositoryContext } from './context';
 export {
+  computeOutboxBackoffMs,
   DEFAULT_OUTBOX_BATCH_LIMIT,
   DEFAULT_OUTBOX_BATCH_MAX_BYTES,
+  OUTBOX_BACKOFF_BASE_MS,
+  OUTBOX_BACKOFF_CAP_MS,
   OutboxRepository,
 } from './outboxRepository';
 export type {
