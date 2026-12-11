@@ -20,6 +20,12 @@ import {
 import type { Uuid } from '@/core/ids';
 import { absBigInt, createMoney, type Money } from '@/core/money';
 import {
+  deriveMonthlyBudgetSummary,
+  deriveSavingsGoalsOverview,
+  type MonthlyBudgetSummary,
+  type SavingsGoalsOverview,
+} from '@/domain/planning';
+import {
   deriveAccountBalances,
   deriveAccountClass,
   deriveCashFlowSummary,
@@ -48,18 +54,26 @@ import {
 } from '@/data/db';
 import {
   AccountRepository,
+  BudgetRepository,
   CategoryRepository,
   createRepositoryContext,
   LedgerRepository,
   OutboxRepository,
+  SavingsGoalRepository,
   TransactionRepository,
   type AccountRecord,
+  type BudgetItemRecord,
+  type BudgetPeriodOverrideRecord,
+  type BudgetRecord,
   type CategoryRecord,
+  type GoalContributionRecord,
   type LedgerRecord,
   type RepositoryContext,
+  type SavingsGoalRecord,
   type StoredTransaction,
   type TransactionRevisionRecord,
   type UpdateAccountPatch,
+  type UpdateSavingsGoalPatch,
 } from '@/data/repositories';
 import { logger } from '@/lib/logger';
 
@@ -106,6 +120,11 @@ export interface LedgerSnapshot {
   readonly allTimeCashFlow: CashFlowSummary;
   readonly dailyBuckets: readonly DailyCashFlowBucket[];
   readonly topExpenseCategories: readonly CategorySpendItem[];
+  readonly monthlyBudget: BudgetRecord | null;
+  readonly budgetItems: readonly BudgetItemRecord[];
+  readonly budgetOverrides: readonly BudgetPeriodOverrideRecord[];
+  readonly savingsGoals: readonly SavingsGoalRecord[];
+  readonly goalContributions: readonly GoalContributionRecord[];
   readonly demoDataLoaded: boolean;
   readonly cipherVersion: string | null;
 }
@@ -251,6 +270,67 @@ export function deriveSnapshotAnalytics(
   });
 }
 
+export function deriveSnapshotBudgetSummary(
+  snapshot: LedgerSnapshot,
+  monthKey: string,
+): MonthlyBudgetSummary {
+  const warningThreshold =
+    snapshot.monthlyBudget?.alertThresholds[0] !== undefined
+      ? BigInt(snapshot.monthlyBudget.alertThresholds[0])
+      : 80n;
+
+  return deriveMonthlyBudgetSummary({
+    monthKey,
+    reportingCurrency: snapshot.ledger.reportingCurrency,
+    overallLimitMinor: snapshot.monthlyBudget?.overallLimitMinor ?? null,
+    warningThresholdPercent: warningThreshold,
+    items: snapshot.budgetItems.map((i) => ({
+      id: i.id,
+      categoryId: i.categoryId,
+      amountMinor: i.amountMinor,
+    })),
+    overrides: snapshot.budgetOverrides.map((o) => ({
+      budgetItemId: o.budgetItemId,
+      periodStart: o.periodStart,
+      amountMinor: o.amountMinor,
+    })),
+    transactions: snapshot.transactions.map((s) => s.aggregate),
+  });
+}
+
+export function deriveSnapshotGoalsOverview(snapshot: LedgerSnapshot): SavingsGoalsOverview {
+  const linkedBalances = new Map<Uuid, Money>();
+  for (const item of snapshot.accounts) {
+    linkedBalances.set(item.account.id, item.balance.totalBalance);
+  }
+
+  return deriveSavingsGoalsOverview(
+    snapshot.savingsGoals.map((g) => ({
+      id: g.id,
+      name: g.name,
+      targetAmountMinor: g.targetAmountMinor,
+      currency: g.currency,
+      targetDate: g.targetDate,
+      tracking: g.tracking,
+      linkedAccountId: g.linkedAccountId,
+      startingAmountMinor: g.startingAmountMinor,
+      status: g.status,
+      icon: g.icon,
+      color: g.color,
+      notes: g.notes,
+    })),
+    snapshot.goalContributions.map((c) => ({
+      id: c.id,
+      goalId: c.goalId,
+      goalAmountMinor: c.goalAmountMinor,
+      contributedOn: c.contributedOn,
+      note: c.note,
+      createdAt: c.createdAt,
+    })),
+    linkedBalances,
+  );
+}
+
 function buildDailyBuckets(
   transactions: readonly TransactionAggregate[],
   todayIso: string,
@@ -307,6 +387,8 @@ export class LocalFinanceRuntime {
   readonly accountRepo: AccountRepository;
   readonly categoryRepo: CategoryRepository;
   readonly transactionRepo: TransactionRepository;
+  readonly budgetRepo: BudgetRepository;
+  readonly savingsGoalRepo: SavingsGoalRepository;
   readonly ledgerId: Uuid;
   private readonly nowMs: () => number;
 
@@ -323,6 +405,8 @@ export class LocalFinanceRuntime {
       categories: this.categoryRepo,
       outbox: this.outboxRepo,
     });
+    this.budgetRepo = new BudgetRepository(ctx, this.outboxRepo);
+    this.savingsGoalRepo = new SavingsGoalRepository(ctx, this.outboxRepo);
 
     const ledger = this.ledgerRepo.bootstrapPersonalLedger();
     this.categoryRepo.seedDefaults(ledger.id);
@@ -454,6 +538,18 @@ export class LocalFinanceRuntime {
           : 0,
     );
 
+    const monthlyBudget = this.budgetRepo.getPrimaryMonthlyBudget(this.ledgerId);
+    const budgetItems = monthlyBudget
+      ? this.budgetRepo.listBudgetItems(this.ledgerId, monthlyBudget.id)
+      : [];
+    const budgetOverrides = monthlyBudget
+      ? this.budgetRepo.listOverrides(this.ledgerId, monthlyBudget.id)
+      : [];
+    const savingsGoals = this.savingsGoalRepo.listByLedger(this.ledgerId, {
+      includeArchived: false,
+    });
+    const goalContributions = this.savingsGoalRepo.listContributionsByLedger(this.ledgerId);
+
     const demoState = this.db.driver.getFirst<{ value: string }>(
       "SELECT value FROM sync_state WHERE key = 'demo_data_loaded';",
     );
@@ -476,6 +572,11 @@ export class LocalFinanceRuntime {
       allTimeCashFlow,
       dailyBuckets: Object.freeze(dailyBuckets),
       topExpenseCategories: Object.freeze(topExpenseCategories.slice(0, 4)),
+      monthlyBudget,
+      budgetItems: Object.freeze(budgetItems),
+      budgetOverrides: Object.freeze(budgetOverrides),
+      savingsGoals: Object.freeze(savingsGoals),
+      goalContributions: Object.freeze(goalContributions),
       demoDataLoaded: demoState?.value === '1',
       cipherVersion: this.db.cipherVersion,
     });
@@ -777,6 +878,86 @@ export class LocalFinanceRuntime {
     return this.transactionRepo.listRevisions(this.ledgerId, transactionId);
   }
 
+  setMonthlyOverallBudget(overallLimitMinor: bigint | null): BudgetRecord {
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    const todayIso = formatUtcDateToIso(this.nowMs());
+    const startsOn = `${todayIso.slice(0, 7)}-01`;
+    return this.budgetRepo.setMonthlyOverallLimit({
+      ledgerId: this.ledgerId,
+      currency: ledger.reportingCurrency,
+      overallLimitMinor,
+      startsOn,
+    });
+  }
+
+  upsertCategoryBudget(categoryId: Uuid, amountMinor: bigint): BudgetItemRecord {
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    const todayIso = formatUtcDateToIso(this.nowMs());
+    const startsOn = `${todayIso.slice(0, 7)}-01`;
+    return this.budgetRepo.upsertCategoryBudget({
+      ledgerId: this.ledgerId,
+      currency: ledger.reportingCurrency,
+      categoryId,
+      amountMinor,
+      startsOn,
+    });
+  }
+
+  removeCategoryBudget(budgetItemId: Uuid): void {
+    this.budgetRepo.removeCategoryBudget(this.ledgerId, budgetItemId);
+  }
+
+  createSavingsGoal(params: {
+    readonly name: string;
+    readonly targetAmountMinor: bigint;
+    readonly currency?: CurrencyCode;
+    readonly targetDate?: string | null;
+    readonly startingAmountMinor?: bigint;
+    readonly icon?: string | null;
+    readonly color?: string | null;
+    readonly notes?: string | null;
+  }): SavingsGoalRecord {
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    return this.savingsGoalRepo.create({
+      ledgerId: this.ledgerId,
+      name: params.name,
+      targetAmountMinor: params.targetAmountMinor,
+      currency: params.currency ?? ledger.reportingCurrency,
+      targetDate: params.targetDate ?? null,
+      startingAmountMinor: params.startingAmountMinor ?? 0n,
+      icon: params.icon ?? 'target',
+      color: params.color ?? 'chart.emerald',
+      notes: params.notes ?? null,
+    });
+  }
+
+  updateSavingsGoal(goalId: Uuid, patch: UpdateSavingsGoalPatch): SavingsGoalRecord {
+    return this.savingsGoalRepo.update(this.ledgerId, goalId, patch);
+  }
+
+  deleteSavingsGoal(goalId: Uuid): void {
+    this.savingsGoalRepo.deleteGoal(this.ledgerId, goalId);
+  }
+
+  addGoalContribution(params: {
+    readonly goalId: Uuid;
+    readonly amountMinor: bigint;
+    readonly contributedOn?: string;
+    readonly note?: string | null;
+  }): GoalContributionRecord {
+    return this.savingsGoalRepo.addContribution({
+      ledgerId: this.ledgerId,
+      goalId: params.goalId,
+      amountMinor: params.amountMinor,
+      contributedOn: params.contributedOn ?? formatUtcDateToIso(this.nowMs()),
+      note: params.note ?? null,
+    });
+  }
+
+  deleteGoalContribution(contributionId: Uuid): void {
+    this.savingsGoalRepo.deleteContribution(this.ledgerId, contributionId);
+  }
+
   /**
    * Explicit opt-in demo data seeder. NEVER invoked automatically on app launch.
    * Uses the real AccountRepository and TransactionRepository so every financial invariant,
@@ -987,6 +1168,62 @@ export class LocalFinanceRuntime {
         outAmountMinorPositive: 10_000_00n,
         localDate: clampToCurrentMonth(1),
         description: 'HBL Visa card payment',
+      });
+
+      // Demo monthly & category budgets (zero impact on transactions/cash flow)
+      this.setMonthlyOverallBudget(140_000_00n);
+      this.upsertCategoryBudget(catBySlug.get('expense.housing')!, 55_000_00n);
+      this.upsertCategoryBudget(catBySlug.get('expense.shopping')!, 25_000_00n);
+      this.upsertCategoryBudget(catBySlug.get('expense.groceries')!, 20_000_00n);
+      this.upsertCategoryBudget(catBySlug.get('expense.utilities')!, 15_000_00n);
+
+      // Demo savings goals & contributions (strictly isolated from consumption expenses)
+      const emergencyFund = this.createSavingsGoal({
+        name: 'Emergency fund',
+        targetAmountMinor: 500_000_00n,
+        currency: 'PKR',
+        targetDate: '2027-06-30',
+        color: 'chart.emerald',
+        notes: 'Six months of core household expenses',
+      });
+      this.addGoalContribution({
+        goalId: emergencyFund.id,
+        amountMinor: 80_000_00n,
+        contributedOn: shiftIsoDate(monthStart, -35),
+        note: 'Initial reserve transfer',
+      });
+      this.addGoalContribution({
+        goalId: emergencyFund.id,
+        amountMinor: 55_000_00n,
+        contributedOn: shiftIsoDate(monthStart, -12),
+        note: 'November savings allocation',
+      });
+      this.addGoalContribution({
+        goalId: emergencyFund.id,
+        amountMinor: 40_000_00n,
+        contributedOn: clampToCurrentMonth(3),
+        note: 'December payroll allocation',
+      });
+
+      const laptopGoal = this.createSavingsGoal({
+        name: 'Workstation upgrade',
+        targetAmountMinor: 350_000_00n,
+        currency: 'PKR',
+        targetDate: '2027-03-31',
+        color: 'chart.azure',
+        notes: 'Dedicated freelance equipment fund',
+      });
+      this.addGoalContribution({
+        goalId: laptopGoal.id,
+        amountMinor: 75_000_00n,
+        contributedOn: shiftIsoDate(monthStart, -20),
+        note: 'Client milestone bonus',
+      });
+      this.addGoalContribution({
+        goalId: laptopGoal.id,
+        amountMinor: 45_000_00n,
+        contributedOn: clampToCurrentMonth(2),
+        note: 'Design sprint set-aside',
       });
 
       this.db.driver.run(

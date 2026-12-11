@@ -24,9 +24,14 @@ import {
 } from '@/data/localRuntime';
 import type {
   AccountRecord,
+  BudgetItemRecord,
+  BudgetRecord,
+  GoalContributionRecord,
+  SavingsGoalRecord,
   StoredTransaction,
   TransactionRevisionRecord,
   UpdateAccountPatch,
+  UpdateSavingsGoalPatch,
 } from '@/data/repositories';
 import { logger } from '@/lib/logger';
 import {
@@ -79,6 +84,24 @@ export interface UpdateTxPatchParams {
   readonly amountMinorPositive?: bigint;
 }
 
+export interface CreateSavingsGoalParams {
+  readonly name: string;
+  readonly targetAmountMinor: bigint;
+  readonly currency?: CurrencyCode;
+  readonly targetDate?: string | null;
+  readonly startingAmountMinor?: bigint;
+  readonly icon?: string | null;
+  readonly color?: string | null;
+  readonly notes?: string | null;
+}
+
+export interface AddGoalContributionParams {
+  readonly goalId: Uuid;
+  readonly amountMinor: bigint;
+  readonly contributedOn?: string;
+  readonly note?: string | null;
+}
+
 export interface FinanceContextValue {
   readonly status: 'loading' | 'ready' | 'error';
   readonly errorMessage: string | null;
@@ -102,6 +125,14 @@ export interface FinanceContextValue {
   readonly unvoidTransaction: (transactionId: Uuid) => StoredTransaction;
   readonly deleteTransaction: (transactionId: Uuid) => StoredTransaction;
   readonly getTransactionRevisions: (transactionId: Uuid) => TransactionRevisionRecord[];
+  readonly setMonthlyOverallBudget: (overallLimitMinor: bigint | null) => BudgetRecord;
+  readonly upsertCategoryBudget: (categoryId: Uuid, amountMinor: bigint) => BudgetItemRecord;
+  readonly removeCategoryBudget: (budgetItemId: Uuid) => void;
+  readonly createSavingsGoal: (params: CreateSavingsGoalParams) => SavingsGoalRecord;
+  readonly updateSavingsGoal: (goalId: Uuid, patch: UpdateSavingsGoalPatch) => SavingsGoalRecord;
+  readonly deleteSavingsGoal: (goalId: Uuid) => void;
+  readonly addGoalContribution: (params: AddGoalContributionParams) => GoalContributionRecord;
+  readonly deleteGoalContribution: (contributionId: Uuid) => void;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -310,6 +341,83 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
     [requireRuntime],
   );
 
+  const setMonthlyOverallBudget = useCallback(
+    (overallLimitMinor: bigint | null): BudgetRecord => {
+      const rt = requireRuntime();
+      const updated = rt.setMonthlyOverallBudget(overallLimitMinor);
+      setSnapshot(rt.getSnapshot());
+      return updated;
+    },
+    [requireRuntime],
+  );
+
+  const upsertCategoryBudget = useCallback(
+    (categoryId: Uuid, amountMinor: bigint): BudgetItemRecord => {
+      const rt = requireRuntime();
+      const saved = rt.upsertCategoryBudget(categoryId, amountMinor);
+      setSnapshot(rt.getSnapshot());
+      return saved;
+    },
+    [requireRuntime],
+  );
+
+  const removeCategoryBudget = useCallback(
+    (budgetItemId: Uuid): void => {
+      const rt = requireRuntime();
+      rt.removeCategoryBudget(budgetItemId);
+      setSnapshot(rt.getSnapshot());
+    },
+    [requireRuntime],
+  );
+
+  const createSavingsGoal = useCallback(
+    (params: CreateSavingsGoalParams): SavingsGoalRecord => {
+      const rt = requireRuntime();
+      const created = rt.createSavingsGoal(params);
+      setSnapshot(rt.getSnapshot());
+      return created;
+    },
+    [requireRuntime],
+  );
+
+  const updateSavingsGoal = useCallback(
+    (goalId: Uuid, patch: UpdateSavingsGoalPatch): SavingsGoalRecord => {
+      const rt = requireRuntime();
+      const updated = rt.updateSavingsGoal(goalId, patch);
+      setSnapshot(rt.getSnapshot());
+      return updated;
+    },
+    [requireRuntime],
+  );
+
+  const deleteSavingsGoal = useCallback(
+    (goalId: Uuid): void => {
+      const rt = requireRuntime();
+      rt.deleteSavingsGoal(goalId);
+      setSnapshot(rt.getSnapshot());
+    },
+    [requireRuntime],
+  );
+
+  const addGoalContribution = useCallback(
+    (params: AddGoalContributionParams): GoalContributionRecord => {
+      const rt = requireRuntime();
+      const created = rt.addGoalContribution(params);
+      setSnapshot(rt.getSnapshot());
+      return created;
+    },
+    [requireRuntime],
+  );
+
+  const deleteGoalContribution = useCallback(
+    (contributionId: Uuid): void => {
+      const rt = requireRuntime();
+      rt.deleteGoalContribution(contributionId);
+      setSnapshot(rt.getSnapshot());
+    },
+    [requireRuntime],
+  );
+
   const value = useMemo<FinanceContextValue>(
     () => ({
       status,
@@ -331,6 +439,14 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
       unvoidTransaction,
       deleteTransaction,
       getTransactionRevisions,
+      setMonthlyOverallBudget,
+      upsertCategoryBudget,
+      removeCategoryBudget,
+      createSavingsGoal,
+      updateSavingsGoal,
+      deleteSavingsGoal,
+      addGoalContribution,
+      deleteGoalContribution,
     }),
     [
       status,
@@ -352,6 +468,14 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
       unvoidTransaction,
       deleteTransaction,
       getTransactionRevisions,
+      setMonthlyOverallBudget,
+      upsertCategoryBudget,
+      removeCategoryBudget,
+      createSavingsGoal,
+      updateSavingsGoal,
+      deleteSavingsGoal,
+      addGoalContribution,
+      deleteGoalContribution,
     ],
   );
 

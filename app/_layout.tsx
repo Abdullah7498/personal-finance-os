@@ -67,6 +67,11 @@ export default function RootLayout() {
               name="transfer/new"
               options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
             />
+            <Stack.Screen
+              name="goal/new"
+              options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+            />
+            <Stack.Screen name="goal/[id]" options={{ animation: 'slide_from_right' }} />
           </Stack>
         </FinanceProvider>
       </SafeAreaProvider>

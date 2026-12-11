@@ -440,6 +440,119 @@ BEGIN
 END;
 `;
 
+const BUDGETS_AND_SAVINGS_GOALS_SQL = `
+CREATE TABLE budgets (
+  id TEXT PRIMARY KEY,
+  ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+  period TEXT NOT NULL DEFAULT 'monthly' CHECK (period IN ('weekly','monthly','yearly')),
+  currency_code TEXT NOT NULL REFERENCES currencies(code),
+  overall_limit_minor INTEGER CHECK (overall_limit_minor IS NULL OR (overall_limit_minor > 0 AND overall_limit_minor <= 1000000000000000)),
+  starts_on TEXT NOT NULL CHECK (length(starts_on) = 10),
+  ends_on TEXT CHECK (ends_on IS NULL OR length(ends_on) = 10),
+  rollover TEXT NOT NULL DEFAULT 'none' CHECK (rollover IN ('none','surplus','surplus_and_deficit')),
+  alert_thresholds TEXT NOT NULL DEFAULT '[80,100]',
+  sort_key TEXT NOT NULL DEFAULT 'a0',
+  archived_at INTEGER,
+  deleted_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT
+) STRICT;
+
+CREATE TABLE budget_items (
+  id TEXT PRIMARY KEY,
+  ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+  budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+  category_id TEXT NOT NULL REFERENCES categories(id),
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0 AND amount_minor <= 1000000000000000),
+  deleted_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT,
+  UNIQUE(budget_id, category_id)
+) STRICT;
+
+CREATE TABLE budget_period_overrides (
+  id TEXT PRIMARY KEY,
+  ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+  budget_item_id TEXT NOT NULL REFERENCES budget_items(id) ON DELETE CASCADE,
+  period_start TEXT NOT NULL CHECK (length(period_start) = 10),
+  amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0 AND amount_minor <= 1000000000000000),
+  deleted_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT,
+  UNIQUE(budget_item_id, period_start)
+) STRICT;
+
+CREATE TABLE savings_goals (
+  id TEXT PRIMARY KEY,
+  ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+  target_amount_minor INTEGER NOT NULL CHECK (target_amount_minor > 0 AND target_amount_minor <= 1000000000000000),
+  currency_code TEXT NOT NULL REFERENCES currencies(code),
+  target_date TEXT CHECK (target_date IS NULL OR length(target_date) = 10),
+  tracking TEXT NOT NULL DEFAULT 'contributions' CHECK (tracking IN ('contributions','linked_account')),
+  linked_account_id TEXT REFERENCES accounts(id),
+  starting_amount_minor INTEGER NOT NULL DEFAULT 0 CHECK (starting_amount_minor >= 0 AND starting_amount_minor <= 1000000000000000),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','achieved','archived')),
+  achieved_at INTEGER,
+  icon TEXT,
+  color TEXT,
+  notes TEXT CHECK (notes IS NULL OR length(notes) <= 500),
+  sort_key TEXT NOT NULL DEFAULT 'a0',
+  deleted_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT,
+  CHECK ((tracking = 'linked_account' AND linked_account_id IS NOT NULL) OR (tracking = 'contributions' AND linked_account_id IS NULL))
+) STRICT;
+
+CREATE TABLE goal_contributions (
+  id TEXT PRIMARY KEY,
+  ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+  goal_id TEXT NOT NULL REFERENCES savings_goals(id) ON DELETE CASCADE,
+  amount_minor INTEGER NOT NULL CHECK (amount_minor != 0 AND abs(amount_minor) <= 1000000000000000),
+  currency_code TEXT NOT NULL REFERENCES currencies(code),
+  fx_rate_to_goal TEXT NOT NULL DEFAULT '1' CHECK (length(fx_rate_to_goal) > 0 AND fx_rate_to_goal != '0'),
+  goal_amount_minor INTEGER NOT NULL CHECK (goal_amount_minor != 0 AND abs(goal_amount_minor) <= 1000000000000000),
+  contributed_on TEXT NOT NULL CHECK (length(contributed_on) = 10),
+  transaction_id TEXT REFERENCES transactions(id),
+  note TEXT CHECK (note IS NULL OR length(note) <= 140),
+  deleted_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT
+) STRICT;
+
+CREATE INDEX idx_budgets_ledger ON budgets(ledger_id);
+CREATE INDEX idx_budget_items_budget ON budget_items(budget_id);
+CREATE INDEX idx_budget_overrides_item ON budget_period_overrides(budget_item_id, period_start);
+CREATE INDEX idx_savings_goals_ledger ON savings_goals(ledger_id);
+CREATE INDEX idx_goal_contributions_goal ON goal_contributions(goal_id, contributed_on DESC);
+`;
+
 export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
   {
     version: 1,
@@ -470,6 +583,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
     checksumInput: USER_SCOPE_AND_TRANSFER_GUARDS_SQL,
     up(driver: SqlDriver) {
       driver.exec(USER_SCOPE_AND_TRANSFER_GUARDS_SQL);
+    },
+  },
+  {
+    version: 4,
+    name: '0004_budgets_and_savings_goals',
+    checksumInput: BUDGETS_AND_SAVINGS_GOALS_SQL,
+    up(driver: SqlDriver) {
+      driver.exec(BUDGETS_AND_SAVINGS_GOALS_SQL);
     },
   },
 ];

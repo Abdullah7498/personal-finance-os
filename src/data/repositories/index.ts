@@ -36,3 +36,21 @@ export type {
   StoredTransaction,
   TransactionRevisionRecord,
 } from './transactionRepository';
+export { BudgetRepository } from './budgetRepository';
+export type {
+  BudgetItemRecord,
+  BudgetPeriod,
+  BudgetPeriodOverrideRecord,
+  BudgetRecord,
+  BudgetRollover,
+} from './budgetRepository';
+export { SavingsGoalRepository } from './savingsGoalRepository';
+export type {
+  AddGoalContributionInput,
+  CreateSavingsGoalInput,
+  GoalContributionRecord,
+  GoalStatus,
+  GoalTrackingMode,
+  SavingsGoalRecord,
+  UpdateSavingsGoalPatch,
+} from './savingsGoalRepository';
