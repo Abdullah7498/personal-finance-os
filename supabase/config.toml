@@ -1,0 +1,44 @@
+# Personal Finance OS — Hosted Supabase Cloud Configuration ($0 Free Tier)
+# Normative auth/security settings per docs/specs/authentication-and-account-lifecycle.md & security-model.md
+
+project_id = "personal-finance-os"
+
+[api]
+enabled = true
+# Private `pfos` schema is NEVER exposed through PostgREST (ADR-0016).
+schemas = ["api"]
+extra_search_path = []
+max_rows = 1000
+
+[auth]
+enabled = true
+site_url = "pfos://auth/callback"
+additional_redirect_urls = ["pfos://auth/callback"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = true
+enable_anonymous_sign_ins = false
+enable_manual_linking = true
+
+[auth.email]
+# Email/password & email OTP disabled in V1 ($0 zero-SMTP policy, ADR-0007)
+enabled = false
+double_confirm_changes = true
+enable_confirmations = true
+
+[auth.sms]
+enabled = false
+enable_confirmations = false
+
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+
+[auth.mfa.phone]
+enroll_enabled = false
+verify_enabled = false
+
+[functions.delete-account]
+# Edge Function validates JWT cryptographically via auth.getUser(token) + amr/aal inspection
+verify_jwt = false

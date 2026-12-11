@@ -216,10 +216,11 @@ describe('M3.1 / M3.2 / M3.5: Encrypted DB lifecycle, isolation, security & migr
   });
 
   it('rolls back an interrupted/failing migration atomically and recovers cleanly on retry', async () => {
+    const nextVersion = LOCAL_MIGRATIONS.length + 1;
     const failingMigration: LocalMigration = {
-      version: 3,
-      name: '0003_interrupted_test',
-      checksumInput: 'v3_fail',
+      version: nextVersion,
+      name: '0004_interrupted_test',
+      checksumInput: 'v_next_fail',
       up(driver) {
         driver.exec('CREATE TABLE temp_partial_table (id TEXT PRIMARY KEY) STRICT;');
         throw new Error('Simulated crash mid-migration');
@@ -237,12 +238,12 @@ describe('M3.1 / M3.2 / M3.5: Encrypted DB lifecycle, isolation, security & migr
       }),
     ).rejects.toThrow(MigrationError);
 
-    // Reopen with fixed migration v3: temp_partial_table must NOT exist from the failed run!
+    // Reopen with fixed migration: temp_partial_table must NOT exist from the failed run!
     let sawPartialTable = false;
     const fixedMigration: LocalMigration = {
-      version: 3,
-      name: '0003_interrupted_test',
-      checksumInput: 'v3_fixed',
+      version: nextVersion,
+      name: '0004_interrupted_test',
+      checksumInput: 'v_next_fixed',
       up(driver) {
         const check = driver.getFirst<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type='table' AND name='temp_partial_table';",
@@ -262,7 +263,10 @@ describe('M3.1 / M3.2 / M3.5: Encrypted DB lifecycle, isolation, security & migr
     });
 
     expect(sawPartialTable).toBe(false);
-    expect(getAppliedMigrations(recovered.driver).map((m) => m.version)).toEqual([1, 2, 3]);
+    expect(getAppliedMigrations(recovered.driver).map((m) => m.version)).toEqual([
+      ...LOCAL_MIGRATIONS.map((m) => m.version),
+      nextVersion,
+    ]);
     recovered.close();
 
     // Checksum drift detection if an already-applied migration is altered later
@@ -507,10 +511,11 @@ describe('M3.1 / M3.2 / M3.5: Encrypted DB lifecycle, isolation, security & migr
   });
 
   it('fails closed on schema downgrade when DB contains an unknown higher migration version', async () => {
-    const v3Migration: LocalMigration = {
-      version: 3,
-      name: '0003_future_feature',
-      checksumInput: 'v3_future',
+    const futureVersion = LOCAL_MIGRATIONS.length + 1;
+    const futureMigration: LocalMigration = {
+      version: futureVersion,
+      name: '0004_future_feature',
+      checksumInput: 'v_future',
       up(driver) {
         driver.exec('CREATE TABLE future_table (id TEXT PRIMARY KEY) STRICT;');
       },
@@ -522,7 +527,7 @@ describe('M3.1 / M3.2 / M3.5: Encrypted DB lifecycle, isolation, security & migr
       keyStore,
       fileInspector,
       randomBytes: defaultSecureRandomBytes,
-      migrations: [...LOCAL_MIGRATIONS, v3Migration],
+      migrations: [...LOCAL_MIGRATIONS, futureMigration],
     });
     upgraded.close();
 

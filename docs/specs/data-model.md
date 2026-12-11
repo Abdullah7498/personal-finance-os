@@ -345,7 +345,7 @@ Synced **only inside** the transaction aggregate. No own `version`/`field_clock`
 | `reporting_amount_minor` | bigint | no | `round_half_even(amount_minor × fx_rate × 10^(e_rep − e_line))`. **Server recomputes and rejects any mismatch** |
 | `memo` | text | yes | ≤ 140 (per-split note) |
 
-CHECKs: `fx_rate_source = 'identity'` ⇔ (`currency_code = reporting_currency` AND `fx_rate = 1`).
+CHECKs: `fx_rate_source = 'identity'` ⇔ (`currency_code = reporting_currency` AND `fx_rate = 1`). `fx_rate_source = 'implied_transfer'` is permitted **only** on non-reporting legs of cross-currency `transfer` transactions (forbidden on non-transfer transactions and same-currency transfers).
 
 #### `transaction_tags`
 | Column | Type | Rule |
@@ -363,7 +363,7 @@ Synced inside the aggregate as `tag_ids: uuid[]` (field `tag_ids`, merge `lww`).
 | `income` | ≥ 1, all `primary`/`split` | all > 0 | required, `kind = income` | All lines same account |
 | `expense` | ≥ 1, all `primary`/`split` | all < 0 | required, `kind = expense` | All lines same account |
 | `refund` | ≥ 1, all `primary`/`split` | all > 0 | required, `kind = expense` | Reduces spending in that category |
-| `transfer` | exactly 2: one `transfer_out`, one `transfer_in` | out < 0, in > 0 | NULL | Different accounts. If same currency, `out + in = 0`. If different currencies, `fx_rate_source` of the in-leg is `implied_transfer` |
+| `transfer` | exactly 2: one `transfer_out`, one `transfer_in` | out < 0, in > 0 | NULL | Different accounts. If same currency, `out + in = 0` and neither leg may use `implied_transfer`. If different currencies, any leg with `currency_code = reporting_currency` **must** use `fx_rate_source = 'identity'` (`fx_rate = 1`), while any leg with `currency_code != reporting_currency` may use `implied_transfer` (or a market/cached/manual rate); both legs' `reporting_amount_minor` are verified via half-even rounding |
 | `adjustment` | exactly 1 `primary` | ≠ 0 | NULL | Reconciliation only |
 | `opening_balance` | exactly 1 `primary` | ≠ 0 | NULL | At most one non-deleted per account |
 

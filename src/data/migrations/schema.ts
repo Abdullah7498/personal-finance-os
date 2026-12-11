@@ -328,6 +328,118 @@ CREATE INDEX idx_sync_outbox_entity ON sync_outbox(entity, entity_id);
 CREATE INDEX idx_sync_conflicts_ledger_status ON sync_conflicts(ledger_id, status);
 `;
 
+const USER_SCOPE_AND_TRANSFER_GUARDS_SQL = `
+CREATE TABLE profiles (
+  user_id TEXT PRIMARY KEY,
+  display_name TEXT CHECK (display_name IS NULL OR (length(display_name) BETWEEN 1 AND 80)),
+  locale TEXT NOT NULL DEFAULT 'en-PK',
+  number_grouping TEXT NOT NULL DEFAULT 'intl' CHECK (number_grouping IN ('intl', 'south_asian')),
+  currency_display TEXT NOT NULL DEFAULT 'symbol' CHECK (currency_display IN ('symbol', 'code')),
+  default_ledger_id TEXT REFERENCES ledgers(id),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT
+) STRICT;
+
+CREATE TABLE user_settings (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  deleted_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT,
+  UNIQUE(user_id, key)
+) STRICT;
+
+CREATE TABLE devices (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  platform TEXT NOT NULL CHECK (platform IN ('android', 'ios')),
+  os_version TEXT CHECK (os_version IS NULL OR length(os_version) <= 40),
+  model TEXT CHECK (model IS NULL OR length(model) <= 40),
+  app_version TEXT CHECK (app_version IS NULL OR length(app_version) <= 40),
+  protocol_version INTEGER NOT NULL DEFAULT 1,
+  schema_version INTEGER NOT NULL DEFAULT 1,
+  display_name TEXT CHECK (display_name IS NULL OR length(display_name) <= 60),
+  first_seen_at INTEGER,
+  last_seen_at INTEGER,
+  last_push_at INTEGER,
+  last_pull_at INTEGER,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT,
+  UNIQUE(user_id, id)
+) STRICT;
+
+CREATE TABLE ledger_members (
+  ledger_id TEXT NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'owner' CHECK (role = 'owner'),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'removed')),
+  joined_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  extra TEXT,
+  PRIMARY KEY (ledger_id, user_id)
+) STRICT;
+
+CREATE INDEX idx_user_settings_user ON user_settings(user_id);
+CREATE INDEX idx_devices_user ON devices(user_id);
+CREATE INDEX idx_ledger_members_user_status ON ledger_members(user_id, status);
+
+CREATE TRIGGER trg_tx_lines_implied_transfer_insert
+BEFORE INSERT ON transaction_lines
+WHEN NEW.fx_rate_source = 'implied_transfer'
+BEGIN
+  SELECT CASE
+    WHEN (SELECT type FROM transactions WHERE id = NEW.transaction_id) != 'transfer'
+    THEN RAISE(ABORT, 'fx_rate_source implied_transfer is only permitted on transfer transactions')
+  END;
+END;
+
+CREATE TRIGGER trg_tx_lines_implied_transfer_update
+BEFORE UPDATE ON transaction_lines
+WHEN NEW.fx_rate_source = 'implied_transfer'
+BEGIN
+  SELECT CASE
+    WHEN (SELECT type FROM transactions WHERE id = NEW.transaction_id) != 'transfer'
+    THEN RAISE(ABORT, 'fx_rate_source implied_transfer is only permitted on transfer transactions')
+  END;
+END;
+
+CREATE TRIGGER trg_tx_lines_reporting_currency_identity_insert
+BEFORE INSERT ON transaction_lines
+WHEN NEW.currency_code = NEW.reporting_currency
+  AND (NEW.fx_rate_source != 'identity' OR NEW.fx_rate != '1')
+BEGIN
+  SELECT RAISE(ABORT, 'Reporting-currency lines must use fx_rate_source identity and fx_rate 1');
+END;
+
+CREATE TRIGGER trg_tx_lines_reporting_currency_identity_update
+BEFORE UPDATE ON transaction_lines
+WHEN NEW.currency_code = NEW.reporting_currency
+  AND (NEW.fx_rate_source != 'identity' OR NEW.fx_rate != '1')
+BEGIN
+  SELECT RAISE(ABORT, 'Reporting-currency lines must use fx_rate_source identity and fx_rate 1');
+END;
+`;
+
 export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
   {
     version: 1,
@@ -350,6 +462,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
           [c.code, c.numericCode, c.minorUnit, c.symbol, c.name, c.isActive ? 1 : 0],
         );
       }
+    },
+  },
+  {
+    version: 3,
+    name: '0003_user_scope_and_transfer_guards',
+    checksumInput: USER_SCOPE_AND_TRANSFER_GUARDS_SQL,
+    up(driver: SqlDriver) {
+      driver.exec(USER_SCOPE_AND_TRANSFER_GUARDS_SQL);
     },
   },
 ];

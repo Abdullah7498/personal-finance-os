@@ -16,6 +16,13 @@ module.exports = defineConfig([
   {
     ignores: ['android/**', 'ios/**', 'dist/**', 'coverage/**', '.expo/**', 'node_modules/**'],
   },
+  // Deno Edge Functions use URL imports (https://esm.sh/...) not resolved by Node's import resolver
+  {
+    files: ['supabase/functions/**/*.ts'],
+    rules: {
+      'import/no-unresolved': 'off',
+    },
+  },
   // Architectural layer boundaries (ADR-0004)
   {
     files: ['app/**/*.{ts,tsx}', 'src/**/*.{ts,tsx}'],

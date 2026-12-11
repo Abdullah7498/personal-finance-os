@@ -81,6 +81,14 @@ function validateCommonLine(
     }
   }
 
+  if (line.fxRateSource === 'implied_transfer' && tx.type !== 'transfer') {
+    errors.push({
+      code: 'INVALID_FX_SNAPSHOT',
+      path: `${path}.fxRateSource`,
+      message: 'fxRateSource "implied_transfer" is only permitted on cross-currency transfers',
+    });
+  }
+
   // Verify immutable FX snapshot & exact half-even reportingAmountMinor (PF208 parity).
   if (absBigInt(line.amountMinor) <= MAX_AMOUNT_MINOR) {
     try {
@@ -247,12 +255,21 @@ function validateTransfer(tx: TransactionAggregate, errors: TransactionInvariant
     }
   });
 
-  if (outLine.currency === inLine.currency && outLine.amountMinor + inLine.amountMinor !== 0n) {
-    errors.push({
-      code: 'TRANSFER_UNBALANCED',
-      path: 'lines',
-      message: `Same-currency transfer legs must sum to 0 (got out=${outLine.amountMinor.toString()}, in=${inLine.amountMinor.toString()})`,
-    });
+  if (outLine.currency === inLine.currency) {
+    if (outLine.amountMinor + inLine.amountMinor !== 0n) {
+      errors.push({
+        code: 'TRANSFER_UNBALANCED',
+        path: 'lines',
+        message: `Same-currency transfer legs must sum to 0 (got out=${outLine.amountMinor.toString()}, in=${inLine.amountMinor.toString()})`,
+      });
+    }
+    if (outLine.fxRateSource === 'implied_transfer' || inLine.fxRateSource === 'implied_transfer') {
+      errors.push({
+        code: 'INVALID_FX_SNAPSHOT',
+        path: 'lines',
+        message: 'Same-currency transfer legs must not use fxRateSource "implied_transfer"',
+      });
+    }
   }
 }
 
