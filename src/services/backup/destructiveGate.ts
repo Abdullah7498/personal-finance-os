@@ -16,15 +16,17 @@ import { logger } from '@/lib/logger';
 import { encryptBackup, inspectBackupEnvelope } from '@/services/backup/crypto';
 import {
   BackupError,
+  BackupUserCancelledError,
   DestructiveOperationBlockedError,
   type BackupErrorCode,
   type DestructiveBlockReason,
 } from '@/services/backup/errors';
-import type {
-  BackupCredentials,
-  BackupHeaderV1,
-  BackupSnapshotV1,
-  EncryptBackupOptions,
+import {
+  PFOS_BACKUP_MAX_SUPPORTED_SCHEMA_VERSION,
+  type BackupCredentials,
+  type BackupHeaderV1,
+  type BackupSnapshotV1,
+  type EncryptBackupOptions,
 } from '@/services/backup/types';
 
 export type DestructiveOperationKind =
@@ -96,6 +98,7 @@ function verifyPersistedBackupBytes(
   expectedBytes: Uint8Array,
   passedCopy: Uint8Array,
   expectedEnvelopeSha256: string,
+  expectedSchemaVersion: number,
   receipt: PersistedBackupReceipt,
 ): boolean {
   if (
@@ -127,7 +130,12 @@ function verifyPersistedBackupBytes(
   }
 
   try {
-    inspectBackupEnvelope(receipt.readBackBytes);
+    inspectBackupEnvelope(receipt.readBackBytes, {
+      maxSupportedSchemaVersion: Math.max(
+        PFOS_BACKUP_MAX_SUPPORTED_SCHEMA_VERSION,
+        expectedSchemaVersion,
+      ),
+    });
   } catch {
     return false;
   }
@@ -211,6 +219,17 @@ export async function runWithDestructiveExportGate<TResult>(
       passedCopy = new Uint8Array(encryptedBytes);
       receipt = await params.persistBackup(passedCopy, header);
     } catch (err) {
+      if (err instanceof BackupUserCancelledError) {
+        logger.info('backup.gate', 'blocked_credentials_cancelled', {
+          operation: params.operation,
+        });
+        return {
+          executed: false,
+          operation: params.operation,
+          blockedReason: 'USER_CANCELLED',
+          message: 'Destructive operation cancelled by user during backup credential entry.',
+        };
+      }
       const errorCode = err instanceof BackupError ? err.code : 'UNEXPECTED_ERROR';
       logger.warn('backup.gate', 'blocked_export_failed', {
         operation: params.operation,
@@ -225,7 +244,15 @@ export async function runWithDestructiveExportGate<TResult>(
       };
     }
 
-    if (!verifyPersistedBackupBytes(encryptedBytes, passedCopy, envelopeSha256, receipt)) {
+    if (
+      !verifyPersistedBackupBytes(
+        encryptedBytes,
+        passedCopy,
+        envelopeSha256,
+        header.schemaVersion,
+        receipt,
+      )
+    ) {
       logger.warn('backup.gate', 'blocked_export_verification_failed', {
         operation: params.operation,
       });

@@ -83,3 +83,10 @@ export class DestructiveOperationBlockedError extends BackupError {
     this.reason = reason;
   }
 }
+
+export class BackupUserCancelledError extends BackupError {
+  constructor(message = 'Backup export cancelled by user.') {
+    super('DESTRUCTIVE_OPERATION_BLOCKED', message);
+    this.name = 'BackupUserCancelledError';
+  }
+}

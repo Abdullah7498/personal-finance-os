@@ -1,3 +1,12 @@
+export {
+  BACKUP_TEMP_INFIX,
+  ExpoBackupFileSystemAdapter,
+  assertSafeBackupFileName,
+  cleanupOrphanedTempBackups,
+  writeBackupAtomically,
+  type AtomicBackupWriteOptions,
+  type AtomicFileSystemPort,
+} from '@/services/backup/atomicPersistence';
 export { decryptBackup, encryptBackup, inspectBackupEnvelope } from '@/services/backup/crypto';
 export {
   requireDestructiveExportGate,
@@ -14,6 +23,7 @@ export {
   BackupFormatError,
   BackupIntegrityError,
   BackupUnsupportedVersionError,
+  BackupUserCancelledError,
   BackupValidationError,
   DestructiveOperationBlockedError,
   type BackupErrorCode,

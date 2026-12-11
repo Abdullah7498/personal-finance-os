@@ -835,9 +835,23 @@ export async function decryptBackup(
   }
 
   if (options?.migrateSnapshot && snapshot.schemaVersion < maxSupportedSchemaVersion) {
-    snapshot = validateBackupSnapshot(
-      options.migrateSnapshot(snapshot, parsed.header.schemaVersion),
+    const clonedForMigration = JSON.parse(JSON.stringify(snapshot)) as BackupSnapshotV1;
+    const migrated = validateBackupSnapshot(
+      options.migrateSnapshot(clonedForMigration, parsed.header.schemaVersion),
     );
+    if (migrated.schemaVersion < parsed.header.schemaVersion) {
+      throw new BackupValidationError(
+        `Backup migration downgraded schemaVersion from ${parsed.header.schemaVersion} to ${migrated.schemaVersion}.`,
+        'schemaVersion',
+      );
+    }
+    if (migrated.schemaVersion > maxSupportedSchemaVersion) {
+      throw new BackupUnsupportedVersionError(
+        `Migrated backup schemaVersion ${migrated.schemaVersion} exceeds supported version ${maxSupportedSchemaVersion}.`,
+        migrated.schemaVersion,
+      );
+    }
+    snapshot = migrated;
   }
 
   logger.info('backup.crypto', 'backup_decrypted', {
