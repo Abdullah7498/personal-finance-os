@@ -10,8 +10,6 @@ expo-env.d.ts
 /ios
 
 # Environment & secrets (never commit local secrets)
-.env
-.env.*
 !.env.example
 
 # Signing keystores & certificates
@@ -43,7 +41,6 @@ yarn-error.*
 Thumbs.db
 
 # IDE
-.vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json
 .idea/
@@ -55,3 +52,4 @@ Thumbs.db
 # Supabase CLI local metadata & temp state
 supabase/.temp/
 supabase/.branches/
+config.bat
