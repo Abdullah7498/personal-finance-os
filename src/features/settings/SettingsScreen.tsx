@@ -127,8 +127,13 @@ export function SettingsScreen() {
   }
 
   const hasTransactions = snapshot.transactions.length > 0;
+  const hasOnlyDefaultCashWallet =
+    snapshot.accounts.length === 1 &&
+    snapshot.accounts[0]?.account.kind === 'cash' &&
+    snapshot.accounts[0]?.account.name === 'Cash Wallet' &&
+    snapshot.accounts[0]?.balance.totalBalance.amountMinor === 0n;
   const hasAnyUserData =
-    snapshot.accounts.length > 0 ||
+    (snapshot.accounts.length > 0 && !hasOnlyDefaultCashWallet) ||
     snapshot.archivedAccounts.length > 0 ||
     snapshot.transactions.length > 0 ||
     snapshot.savingsGoals.length > 0 ||

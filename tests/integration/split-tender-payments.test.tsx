@@ -110,6 +110,7 @@ function seedThreeAccounts(rt: LocalFinanceRuntime): {
   diningCatId: Uuid;
   groceriesCatId: Uuid;
 } {
+  rt.db.driver.run('DELETE FROM accounts;');
   const cash = rt.createAccountWithOpeningBalance({
     name: 'Cash Wallet',
     kind: 'cash',
@@ -249,7 +250,9 @@ describe('M6 Stage 8 — Split-Tender / Multi-Account Payments Integration', () 
       );
 
       rt.wipeLocalLedgerData();
-      expect(rt.getSnapshot().accounts).toHaveLength(0);
+      expect(rt.getSnapshot().accounts).toHaveLength(1);
+      expect(rt.getSnapshot().accounts[0]?.account.name).toBe('Cash Wallet');
+      expect(rt.outboxRepo.countPending()).toBe(0);
 
       restoreRuntimeFromBackupSnapshot(
         rt,

@@ -56,7 +56,11 @@ describe('M6 LocalFinanceRuntime (SQLite-backed balances, cash flow, and demo se
       const snap = runtime.getSnapshot();
       expect(snap.ledger.name).toBe('Personal');
       expect(snap.ledger.reportingCurrency).toBe('PKR');
-      expect(snap.accounts).toHaveLength(0);
+      expect(snap.accounts).toHaveLength(1);
+      expect(snap.accounts[0]?.account.name).toBe('Cash Wallet');
+      expect(snap.accounts[0]?.account.kind).toBe('cash');
+      expect(snap.accounts[0]?.account.currency).toBe('PKR');
+      expect(snap.accounts[0]?.balance.totalBalance.amountMinor).toBe(0n);
       expect(snap.transactions).toHaveLength(0);
       expect(snap.netWorth.amountMinor).toBe(0n);
       expect(snap.thisMonthCashFlow.totalIncome.amountMinor).toBe(0n);

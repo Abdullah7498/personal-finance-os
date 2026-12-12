@@ -62,8 +62,17 @@ export async function inspectUnclaimedLocalLedger(
     );
     const accountCount = accRow?.cnt ?? 0;
     const transactionCount = txRow?.cnt ?? 0;
+    const defaultCashOnly =
+      accountCount === 1 &&
+      transactionCount === 0 &&
+      Boolean(
+        localRuntime.db.driver.getFirst<{ id: string }>(
+          "SELECT id FROM accounts WHERE ledger_id = ? AND deleted_at IS NULL AND kind = 'cash' AND name = 'Cash Wallet';",
+          [ledger.id],
+        ),
+      );
     return {
-      hasUnclaimedData: accountCount > 0 || transactionCount > 0,
+      hasUnclaimedData: (accountCount > 0 && !defaultCashOnly) || transactionCount > 0,
       ledgerId: ledger.id,
       accountCount,
       transactionCount,

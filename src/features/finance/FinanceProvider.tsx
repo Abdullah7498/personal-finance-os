@@ -547,7 +547,13 @@ export function FinanceProvider({
       monthMoneyOut: snapshot.thisMonthCashFlow.totalExpense,
       budgetSummary,
       privacyHidden,
-      isEmpty: snapshot.accounts.length === 0 && snapshot.transactions.length === 0,
+      isEmpty:
+        snapshot.transactions.length === 0 &&
+        (snapshot.accounts.length === 0 ||
+          (snapshot.accounts.length === 1 &&
+            snapshot.accounts[0]?.account.kind === 'cash' &&
+            snapshot.accounts[0]?.account.name === 'Cash Wallet' &&
+            snapshot.accounts[0]?.balance.totalBalance.amountMinor === 0n)),
     });
     void activeBridge.pushSnapshot(widgetPayload);
   }, [snapshot, privacyHidden, widgetBridge]);

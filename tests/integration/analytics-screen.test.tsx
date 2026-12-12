@@ -91,10 +91,12 @@ describe('M6 Stage 3 — Analytics Screen backed by local encrypted SQLite', () 
       );
 
       await waitFor(() => {
-        expect(screen.getByText('No analytics yet')).toBeTruthy();
+        expect(screen.getByText('Cash Wallet')).toBeTruthy();
       });
-      expect(screen.getByText('Add first account')).toBeTruthy();
-      expect(screen.getByText('Load sample data')).toBeTruthy();
+      expect(screen.getByText('Reporting in PKR')).toBeTruthy();
+      expect(
+        screen.getByText('Six-month income and spending bars will appear once entries are logged.'),
+      ).toBeTruthy();
     } finally {
       cleanup();
     }

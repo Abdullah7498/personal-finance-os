@@ -286,9 +286,12 @@ describe('M6 Stage 5 — Settings, Preferences, Custom Categories & Encrypted Ba
         deps: backupDeps,
       });
       expect(resetOutcome.executed).toBe(true);
-      expect(runtime.getSnapshot().accounts).toHaveLength(0);
+      expect(runtime.getSnapshot().accounts).toHaveLength(1);
+      expect(runtime.getSnapshot().accounts[0]?.account.name).toBe('Cash Wallet');
+      expect(runtime.getSnapshot().accounts[0]?.balance.totalBalance.amountMinor).toBe(0n);
       expect(runtime.getSnapshot().transactions).toHaveLength(0);
       expect(runtime.getSnapshot().savingsGoals).toHaveLength(0);
+      expect(runtime.outboxRepo.countPending()).toBe(0);
       expect(runtime.getSnapshot().netWorth.amountMinor).toBe(0n);
 
       // Both original backup and pre-reset safety backup appear in saved backups list

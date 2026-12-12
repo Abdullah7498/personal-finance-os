@@ -92,12 +92,16 @@ describe('M6 Command Center & Transactions UI integration (SQLite-backed)', () =
       );
 
       await waitFor(() => {
-        expect(screen.getByText('Start your ledger')).toBeTruthy();
+        expect(screen.getByText('Cash Wallet')).toBeTruthy();
+        expect(screen.getByText('No transactions yet')).toBeTruthy();
       });
-      expect(screen.getByText('Add first account')).toBeTruthy();
-      expect(screen.getByText('Load sample data')).toBeTruthy();
+      expect(
+        screen.getByText('Want to preview with realistic entries? Tap to load sample data'),
+      ).toBeTruthy();
 
-      await fireEvent.press(screen.getByText('Load sample data'));
+      await fireEvent.press(
+        screen.getByText('Want to preview with realistic entries? Tap to load sample data'),
+      );
 
       await waitFor(() => {
         expect(screen.getByText('Meezan Bank')).toBeTruthy();

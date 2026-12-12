@@ -460,6 +460,28 @@ export class LocalFinanceRuntime {
     const ledger = this.ledgerRepo.bootstrapPersonalLedger();
     this.categoryRepo.seedDefaults(ledger.id);
     this.ledgerId = ledger.id;
+    this.ensureDefaultCashAccount();
+  }
+
+  private ensureDefaultCashAccount(): void {
+    const ledger = this.ledgerRepo.getById(this.ledgerId);
+    if (!ledger) {
+      return;
+    }
+    const existing = this.accountRepo.listByLedger(this.ledgerId, { includeArchived: true });
+    if (existing.length > 0) {
+      return;
+    }
+    this.accountRepo.create({
+      ledgerId: this.ledgerId,
+      name: 'Cash Wallet',
+      kind: 'cash',
+      currency: ledger.reportingCurrency,
+      icon: 'banknote',
+      color: '#10B981',
+      includeInNetWorth: true,
+      sortKey: 'a0',
+    });
   }
 
   setActiveLedgerId(nextLedgerId: Uuid): void {
@@ -1372,6 +1394,8 @@ export class LocalFinanceRuntime {
       this.db.driver.run("DELETE FROM sync_state WHERE key = 'demo_data_loaded';");
     });
     this.categoryRepo.seedDefaults(this.ledgerId);
+    this.ensureDefaultCashAccount();
+    this.db.driver.run('DELETE FROM sync_outbox;');
   }
 
   /**
@@ -1404,6 +1428,22 @@ export class LocalFinanceRuntime {
     };
 
     this.db.driver.withImmediateTransaction(() => {
+      // Replace the auto-seeded empty default Cash Wallet before loading the demo accounts.
+      const preExistingAccounts = this.accountRepo.listByLedger(this.ledgerId, {
+        includeArchived: true,
+      });
+      const preExistingTxs = this.transactionRepo.listByLedger(this.ledgerId, {
+        includeDeleted: true,
+      });
+      if (
+        preExistingAccounts.length === 1 &&
+        preExistingTxs.length === 0 &&
+        preExistingAccounts[0]?.kind === 'cash' &&
+        preExistingAccounts[0]?.name === 'Cash Wallet'
+      ) {
+        this.db.driver.run('DELETE FROM accounts WHERE id = ?;', [preExistingAccounts[0].id]);
+      }
+
       const meezan = this.createAccountWithOpeningBalance({
         name: 'Meezan Bank',
         kind: 'bank',
