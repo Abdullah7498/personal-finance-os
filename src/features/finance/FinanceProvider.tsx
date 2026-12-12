@@ -337,12 +337,18 @@ export function FinanceProvider({
         userId: identity.userId,
         accessToken,
         deviceId,
+        ignoreBackoff: true,
       });
 
       setSnapshot(rt.getSnapshot());
       setPendingOutboxCount(result.remainingOutboxCount);
       setLastSyncedAtMs(result.syncedAtMs);
-      setSyncStatus(result.remainingOutboxCount > 0 ? 'offline' : 'synced');
+      if (result.rejectedCount > 0) {
+        setSyncErrorMessage(`${result.rejectedCount} mutation(s) rejected by server.`);
+        setSyncStatus('error');
+      } else {
+        setSyncStatus(result.remainingOutboxCount > 0 ? 'offline' : 'synced');
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to sync right now.';
       logger.warn('finance.sync', 'sync_cycle_failed', { message: msg });
@@ -407,7 +413,9 @@ export function FinanceProvider({
         if (!runtimeFactory && identity) {
           setSyncStatus(pending > 0 ? 'idle' : 'synced');
           const alreadyHandled = await hasHandledClaimPrompt(identity.userId);
-          if (!alreadyHandled && !cancelled) {
+          const targetIsEmpty =
+            initialSnap.accounts.length === 0 && initialSnap.transactions.length === 0;
+          if ((!alreadyHandled || targetIsEmpty) && !cancelled) {
             const summary = await inspectUnclaimedLocalLedger({
               driverFactory: createExpoSqliteDriver,
               keyStore: new ExpoSecureKeyStore(),

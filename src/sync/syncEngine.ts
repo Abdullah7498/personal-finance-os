@@ -180,11 +180,13 @@ export async function ensureDeviceRegistered(
     throw new Error(error.message);
   }
   const payload = (data ?? {}) as {
+    memberships?: RemoteLedgerMembership[];
     ledger_memberships?: RemoteLedgerMembership[];
     server_time?: string;
   };
+  const rawMemberships = payload.memberships ?? payload.ledger_memberships;
   return {
-    memberships: Array.isArray(payload.ledger_memberships) ? payload.ledger_memberships : [],
+    memberships: Array.isArray(rawMemberships) ? rawMemberships : [],
     serverTime: typeof payload.server_time === 'string' ? payload.server_time : null,
   };
 }
@@ -217,6 +219,7 @@ export async function pushPendingOutbox(params: {
   readonly deviceId: string;
   readonly userId: string;
   readonly nowMs?: () => number;
+  readonly ignoreBackoff?: boolean;
 }): Promise<{
   readonly pushedCount: number;
   readonly conflictCount: number;
@@ -228,13 +231,16 @@ export async function pushPendingOutbox(params: {
   let pushedCount = 0;
   let conflictCount = 0;
   let rejectedCount = 0;
+  let isFirstPass = true;
 
   for (;;) {
     const now = nowMs();
     const batch = params.runtime.outboxRepo.listPendingBatch({
       maxCount: MAX_PUSH_BATCH_SIZE,
       nowMs: now,
+      ignoreBackoff: isFirstPass && Boolean(params.ignoreBackoff),
     });
+    isFirstPass = false;
     if (batch.length === 0) {
       break;
     }
@@ -267,6 +273,11 @@ export async function pushPendingOutbox(params: {
       const results = Array.isArray(response.results) ? response.results : [];
       const resultById = new Map(results.map((r) => [r.mutation_id, r]));
 
+      const batchHadRetryableFailure = batch.some((entry) => {
+        const res = resultById.get(entry.mutationId);
+        return Boolean(res?.error?.retryable);
+      });
+
       for (const entry of batch) {
         const res = resultById.get(entry.mutationId);
         if (!res) {
@@ -292,7 +303,10 @@ export async function pushPendingOutbox(params: {
               now,
             );
           }
-        } else if (res.error?.retryable) {
+        } else if (
+          res.error?.retryable ||
+          (batchHadRetryableFailure && res.error?.code === '23503')
+        ) {
           params.runtime.outboxRepo.markRetryableFailure(
             entry.mutationId,
             res.error.code,
@@ -395,12 +409,13 @@ function applySinglePulledChange(
   const updatedAt = epochMsOrNull(row.updated_at) ?? nowFallback;
   const deletedAt = epochMsOrNull(row.deleted_at);
   const version = typeof row.version === 'number' ? row.version : change.version;
+  const originDeviceId = String(row.origin_device_id ?? fallbackDeviceId);
 
   switch (change.entity) {
     case 'ledger': {
       driver.run(
-        `INSERT INTO ledgers (id, name, reporting_currency, kind, timezone, week_start, month_start_day, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO ledgers (id, name, reporting_currency, kind, timezone, week_start, month_start_day, origin_device_id, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            name = excluded.name,
            reporting_currency = excluded.reporting_currency,
@@ -408,6 +423,7 @@ function applySinglePulledChange(
            timezone = excluded.timezone,
            week_start = excluded.week_start,
            month_start_day = excluded.month_start_day,
+           origin_device_id = excluded.origin_device_id,
            version = excluded.version,
            updated_at = excluded.updated_at;`,
         [
@@ -418,6 +434,7 @@ function applySinglePulledChange(
           String(row.timezone ?? 'Asia/Karachi'),
           Number(row.week_start ?? 1),
           Number(row.month_start_day ?? 1),
+          originDeviceId,
           version,
           createdAt,
           updatedAt,
@@ -426,8 +443,19 @@ function applySinglePulledChange(
       break;
     }
     case 'account': {
+      const extraObj =
+        row.billing_cycle_day !== null && row.billing_cycle_day !== undefined
+          ? {
+              billing_cycle_day: row.billing_cycle_day,
+              ...(row.payment_due_day !== null && row.payment_due_day !== undefined
+                ? { payment_due_day: row.payment_due_day }
+                : {}),
+            }
+          : row.payment_due_day !== null && row.payment_due_day !== undefined
+            ? { payment_due_day: row.payment_due_day }
+            : null;
       driver.run(
-        `INSERT INTO accounts (id, ledger_id, name, kind, currency_code, institution, include_in_net_worth, credit_limit_minor, billing_cycle_day, payment_due_day, icon, color, notes, sort_key, archived_at, deleted_at, version, created_at, updated_at)
+        `INSERT INTO accounts (id, ledger_id, name, kind, currency_code, institution, include_in_net_worth, credit_limit_minor, icon, color, notes, sort_key, archived_at, deleted_at, origin_device_id, extra, version, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            name = excluded.name,
@@ -436,14 +464,14 @@ function applySinglePulledChange(
            institution = excluded.institution,
            include_in_net_worth = excluded.include_in_net_worth,
            credit_limit_minor = excluded.credit_limit_minor,
-           billing_cycle_day = excluded.billing_cycle_day,
-           payment_due_day = excluded.payment_due_day,
            icon = excluded.icon,
            color = excluded.color,
            notes = excluded.notes,
            sort_key = excluded.sort_key,
            archived_at = excluded.archived_at,
            deleted_at = excluded.deleted_at,
+           origin_device_id = excluded.origin_device_id,
+           extra = excluded.extra,
            version = excluded.version,
            updated_at = excluded.updated_at;`,
         [
@@ -457,14 +485,14 @@ function applySinglePulledChange(
           row.credit_limit_minor !== null && row.credit_limit_minor !== undefined
             ? String(row.credit_limit_minor)
             : null,
-          typeof row.billing_cycle_day === 'number' ? row.billing_cycle_day : null,
-          typeof row.payment_due_day === 'number' ? row.payment_due_day : null,
           (row.icon as string | null) ?? null,
           (row.color as string | null) ?? null,
           (row.notes as string | null) ?? null,
           String(row.sort_key ?? 'a0'),
           epochMsOrNull(row.archived_at),
           deletedAt,
+          originDeviceId,
+          extraObj ? JSON.stringify(extraObj) : null,
           version,
           createdAt,
           updatedAt,
@@ -473,9 +501,21 @@ function applySinglePulledChange(
       break;
     }
     case 'category': {
+      const slugVal = (row.slug as string | null) ?? null;
+      let collidedOldCatId: string | null = null;
+      if (slugVal) {
+        const existingSlug = driver.getFirst<{ id: string }>(
+          'SELECT id FROM categories WHERE ledger_id = ? AND slug = ?;',
+          [String(row.ledger_id), slugVal],
+        );
+        if (existingSlug && existingSlug.id !== String(row.id)) {
+          collidedOldCatId = existingSlug.id;
+          driver.run('UPDATE categories SET slug = NULL WHERE id = ?;', [collidedOldCatId]);
+        }
+      }
       driver.run(
-        `INSERT INTO categories (id, ledger_id, parent_id, name, slug, kind, icon, color, is_system, sort_key, archived_at, deleted_at, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO categories (id, ledger_id, parent_id, name, slug, kind, icon, color, is_system, sort_key, archived_at, deleted_at, origin_device_id, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            parent_id = excluded.parent_id,
            name = excluded.name,
@@ -487,6 +527,7 @@ function applySinglePulledChange(
            sort_key = excluded.sort_key,
            archived_at = excluded.archived_at,
            deleted_at = excluded.deleted_at,
+           origin_device_id = excluded.origin_device_id,
            version = excluded.version,
            updated_at = excluded.updated_at;`,
         [
@@ -502,11 +543,69 @@ function applySinglePulledChange(
           String(row.sort_key ?? 'a0'),
           epochMsOrNull(row.archived_at),
           deletedAt,
+          originDeviceId,
           version,
           createdAt,
           updatedAt,
         ],
       );
+      if (collidedOldCatId) {
+        const newCatId = String(row.id);
+        driver.run('UPDATE transaction_lines SET category_id = ? WHERE category_id = ?;', [
+          newCatId,
+          collidedOldCatId,
+        ]);
+        driver.run('UPDATE budget_items SET category_id = ? WHERE category_id = ?;', [
+          newCatId,
+          collidedOldCatId,
+        ]);
+        driver.run('UPDATE categories SET parent_id = ? WHERE parent_id = ?;', [
+          newCatId,
+          collidedOldCatId,
+        ]);
+        driver.run('DELETE FROM categories WHERE id = ?;', [collidedOldCatId]);
+
+        const outboxRows = driver.getAll<{ seq: number; data: string }>(
+          'SELECT seq, data FROM sync_outbox;',
+        );
+        let remappedAnyOutbox = false;
+        for (const ob of outboxRows) {
+          let changed = false;
+          try {
+            const parsed = JSON.parse(ob.data) as Record<string, unknown>;
+            if (parsed.category_id === collidedOldCatId) {
+              parsed.category_id = newCatId;
+              changed = true;
+            }
+            if (Array.isArray(parsed.lines)) {
+              for (const line of parsed.lines as Record<string, unknown>[]) {
+                if (line.category_id === collidedOldCatId) {
+                  line.category_id = newCatId;
+                  changed = true;
+                }
+              }
+            }
+            if (changed) {
+              remappedAnyOutbox = true;
+              driver.run(
+                `UPDATE sync_outbox
+                 SET data = ?, status = 'pending', next_attempt_at = NULL, last_error_code = NULL
+                 WHERE seq = ?;`,
+                [JSON.stringify(parsed), ob.seq],
+              );
+            }
+          } catch {
+            // ignore non-JSON rows
+          }
+        }
+        if (remappedAnyOutbox) {
+          driver.run(
+            `UPDATE sync_outbox
+             SET status = 'pending', next_attempt_at = NULL, last_error_code = NULL
+             WHERE status = 'rejected' AND last_error_code = '23503';`,
+          );
+        }
+      }
       break;
     }
     case 'transaction': {
@@ -579,18 +678,19 @@ function applySinglePulledChange(
     }
     case 'budget': {
       driver.run(
-        `INSERT INTO budgets (id, ledger_id, name, period_type, currency_code, rollover_enabled, overall_limit_minor, starts_on, ends_on, archived_at, deleted_at, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO budgets (id, ledger_id, name, period, currency_code, rollover, overall_limit_minor, starts_on, ends_on, archived_at, deleted_at, origin_device_id, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            name = excluded.name,
-           period_type = excluded.period_type,
+           period = excluded.period,
            currency_code = excluded.currency_code,
-           rollover_enabled = excluded.rollover_enabled,
+           rollover = excluded.rollover,
            overall_limit_minor = excluded.overall_limit_minor,
            starts_on = excluded.starts_on,
            ends_on = excluded.ends_on,
            archived_at = excluded.archived_at,
            deleted_at = excluded.deleted_at,
+           origin_device_id = excluded.origin_device_id,
            version = excluded.version,
            updated_at = excluded.updated_at;`,
         [
@@ -599,7 +699,7 @@ function applySinglePulledChange(
           String(row.name),
           String(row.period ?? row.period_type ?? 'monthly'),
           String(row.currency_code ?? 'PKR'),
-          row.rollover && row.rollover !== 'none' ? 1 : 0,
+          String(row.rollover ?? 'none'),
           row.overall_limit_minor !== null && row.overall_limit_minor !== undefined
             ? String(row.overall_limit_minor)
             : null,
@@ -607,6 +707,7 @@ function applySinglePulledChange(
           (row.ends_on as string | null) ?? null,
           epochMsOrNull(row.archived_at),
           deletedAt,
+          originDeviceId,
           version,
           createdAt,
           updatedAt,
@@ -616,13 +717,14 @@ function applySinglePulledChange(
     }
     case 'budget_item': {
       driver.run(
-        `INSERT INTO budget_items (id, ledger_id, budget_id, category_id, amount_minor, deleted_at, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO budget_items (id, ledger_id, budget_id, category_id, amount_minor, deleted_at, origin_device_id, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            budget_id = excluded.budget_id,
            category_id = excluded.category_id,
            amount_minor = excluded.amount_minor,
            deleted_at = excluded.deleted_at,
+           origin_device_id = excluded.origin_device_id,
            version = excluded.version,
            updated_at = excluded.updated_at;`,
         [
@@ -632,6 +734,7 @@ function applySinglePulledChange(
           String(row.category_id),
           String(row.amount_minor),
           deletedAt,
+          originDeviceId,
           version,
           createdAt,
           updatedAt,
@@ -641,8 +744,8 @@ function applySinglePulledChange(
     }
     case 'savings_goal': {
       driver.run(
-        `INSERT INTO savings_goals (id, ledger_id, name, currency_code, target_amount_minor, starting_amount_minor, target_date, linked_account_id, tracking_mode, status, icon, color, notes, achieved_at, deleted_at, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO savings_goals (id, ledger_id, name, currency_code, target_amount_minor, starting_amount_minor, target_date, linked_account_id, tracking, status, icon, color, notes, achieved_at, deleted_at, origin_device_id, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            name = excluded.name,
            currency_code = excluded.currency_code,
@@ -650,13 +753,14 @@ function applySinglePulledChange(
            starting_amount_minor = excluded.starting_amount_minor,
            target_date = excluded.target_date,
            linked_account_id = excluded.linked_account_id,
-           tracking_mode = excluded.tracking_mode,
+           tracking = excluded.tracking,
            status = excluded.status,
            icon = excluded.icon,
            color = excluded.color,
            notes = excluded.notes,
            achieved_at = excluded.achieved_at,
            deleted_at = excluded.deleted_at,
+           origin_device_id = excluded.origin_device_id,
            version = excluded.version,
            updated_at = excluded.updated_at;`,
         [
@@ -675,6 +779,7 @@ function applySinglePulledChange(
           (row.notes as string | null) ?? null,
           epochMsOrNull(row.achieved_at),
           deletedAt,
+          originDeviceId,
           version,
           createdAt,
           updatedAt,
@@ -684,8 +789,8 @@ function applySinglePulledChange(
     }
     case 'goal_contribution': {
       driver.run(
-        `INSERT INTO goal_contributions (id, ledger_id, goal_id, amount_minor, currency_code, fx_rate_to_goal, goal_amount_minor, contributed_on, transaction_id, note, deleted_at, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO goal_contributions (id, ledger_id, goal_id, amount_minor, currency_code, fx_rate_to_goal, goal_amount_minor, contributed_on, transaction_id, note, deleted_at, origin_device_id, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            goal_id = excluded.goal_id,
            amount_minor = excluded.amount_minor,
@@ -696,6 +801,7 @@ function applySinglePulledChange(
            transaction_id = excluded.transaction_id,
            note = excluded.note,
            deleted_at = excluded.deleted_at,
+           origin_device_id = excluded.origin_device_id,
            version = excluded.version,
            updated_at = excluded.updated_at;`,
         [
@@ -710,6 +816,7 @@ function applySinglePulledChange(
           (row.transaction_id as string | null) ?? null,
           (row.note as string | null) ?? null,
           deletedAt,
+          originDeviceId,
           version,
           createdAt,
           updatedAt,
@@ -720,8 +827,8 @@ function applySinglePulledChange(
     case 'receipt': {
       const capturedAt = epochMsOrNull(row.captured_at) ?? createdAt;
       driver.run(
-        `INSERT INTO receipts (id, ledger_id, transaction_id, content_hash, mime, byte_size, width, height, captured_at, ocr_engine, ocr_status, ocr_text, parsed_json, parse_version, storage_path, local_uri, local_present, deleted_at, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?)
+        `INSERT INTO receipts (id, ledger_id, transaction_id, content_hash, mime, byte_size, width, height, captured_at, ocr_engine, ocr_status, ocr_text, parsed, parse_version, storage_path, local_uri, local_present, deleted_at, origin_device_id, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            transaction_id = excluded.transaction_id,
            content_hash = excluded.content_hash,
@@ -733,10 +840,11 @@ function applySinglePulledChange(
            ocr_engine = excluded.ocr_engine,
            ocr_status = excluded.ocr_status,
            ocr_text = excluded.ocr_text,
-           parsed_json = excluded.parsed_json,
+           parsed = excluded.parsed,
            parse_version = excluded.parse_version,
            storage_path = excluded.storage_path,
            deleted_at = excluded.deleted_at,
+           origin_device_id = excluded.origin_device_id,
            version = excluded.version,
            updated_at = excluded.updated_at;`,
         [
@@ -756,6 +864,7 @@ function applySinglePulledChange(
           typeof row.parse_version === 'number' ? row.parse_version : null,
           (row.storage_path as string | null) ?? null,
           deletedAt,
+          originDeviceId,
           version,
           createdAt,
           updatedAt,
@@ -817,6 +926,121 @@ export async function pullRemoteChanges(params: {
   return pulledCount;
 }
 
+function rekeyLocalLedgerId(
+  runtime: LocalFinanceRuntime,
+  oldLedgerId: string,
+  newLedgerId: string,
+): void {
+  if (oldLedgerId === newLedgerId) {
+    return;
+  }
+  const driver = runtime.db.driver;
+  driver.withImmediateTransaction(() => {
+    driver.run(
+      `INSERT OR IGNORE INTO ledgers (id, name, reporting_currency, kind, timezone, week_start, month_start_day, version, created_at, updated_at, origin_device_id)
+       SELECT ?, name, reporting_currency, kind, timezone, week_start, month_start_day, 0, created_at, updated_at, origin_device_id
+       FROM ledgers WHERE id = ?;`,
+      [newLedgerId, oldLedgerId],
+    );
+
+    // Reconcile any slug collisions between oldLedgerId and newLedgerId categories cleanly
+    const catRemap = new Map<string, string>();
+    const oldCats = driver.getAll<{ id: string; slug: string | null }>(
+      'SELECT id, slug FROM categories WHERE ledger_id = ?;',
+      [oldLedgerId],
+    );
+    for (const oldCat of oldCats) {
+      if (!oldCat.slug) {
+        continue;
+      }
+      const existingNew = driver.getFirst<{ id: string }>(
+        'SELECT id FROM categories WHERE ledger_id = ? AND slug = ?;',
+        [newLedgerId, oldCat.slug],
+      );
+      if (existingNew && existingNew.id !== oldCat.id) {
+        catRemap.set(oldCat.id, existingNew.id);
+        driver.run('UPDATE transaction_lines SET category_id = ? WHERE category_id = ?;', [
+          existingNew.id,
+          oldCat.id,
+        ]);
+        driver.run('UPDATE budget_items SET category_id = ? WHERE category_id = ?;', [
+          existingNew.id,
+          oldCat.id,
+        ]);
+        driver.run('UPDATE categories SET parent_id = ? WHERE parent_id = ?;', [
+          existingNew.id,
+          oldCat.id,
+        ]);
+        driver.run('DELETE FROM categories WHERE id = ?;', [oldCat.id]);
+      }
+    }
+    driver.run('UPDATE categories SET ledger_id = ? WHERE ledger_id = ?;', [
+      newLedgerId,
+      oldLedgerId,
+    ]);
+
+    const childTables = [
+      'accounts',
+      'merchants',
+      'tags',
+      'transactions',
+      'transaction_lines',
+      'transaction_revisions',
+      'sync_conflicts',
+      'budgets',
+      'budget_items',
+      'budget_period_overrides',
+      'savings_goals',
+      'goal_contributions',
+      'receipts',
+    ];
+    for (const table of childTables) {
+      driver.run(`UPDATE ${table} SET ledger_id = ? WHERE ledger_id = ?;`, [
+        newLedgerId,
+        oldLedgerId,
+      ]);
+    }
+
+    driver.run('DELETE FROM ledgers WHERE id = ?;', [oldLedgerId]);
+
+    const outboxRows = driver.getAll<{ seq: number; data: string }>(
+      `SELECT seq, data FROM sync_outbox WHERE scope_type = 'ledger' AND scope_id = ?;`,
+      [oldLedgerId],
+    );
+    for (const row of outboxRows) {
+      let nextData = row.data;
+      try {
+        const parsed = JSON.parse(row.data) as Record<string, unknown>;
+        parsed.ledger_id = newLedgerId;
+        if (typeof parsed.category_id === 'string') {
+          const mappedCat = catRemap.get(parsed.category_id);
+          if (mappedCat) {
+            parsed.category_id = mappedCat;
+          }
+        }
+        if (Array.isArray(parsed.lines)) {
+          for (const line of parsed.lines as Record<string, unknown>[]) {
+            if (typeof line.category_id === 'string') {
+              const mappedCat = catRemap.get(line.category_id);
+              if (mappedCat) {
+                line.category_id = mappedCat;
+              }
+            }
+          }
+        }
+        nextData = JSON.stringify(parsed);
+      } catch {
+        // Preserve raw payload if non-JSON
+      }
+      driver.run(
+        `UPDATE sync_outbox SET scope_id = ?, data = ?, status = 'pending', attempts = 0, next_attempt_at = NULL, last_error_code = NULL WHERE seq = ?;`,
+        [newLedgerId, nextData, row.seq],
+      );
+    }
+    runtime.setActiveLedgerId(newLedgerId as Uuid);
+  });
+}
+
 export async function runBidirectionalSync(params: {
   readonly supabase: SupabaseClient;
   readonly runtime: LocalFinanceRuntime;
@@ -826,6 +1050,7 @@ export async function runBidirectionalSync(params: {
   readonly nowMs?: () => number;
   readonly fetchImpl?: typeof fetch;
   readonly receiptFileIO?: ReceiptSyncFileIO;
+  readonly ignoreBackoff?: boolean;
 }): Promise<SyncRunSummary> {
   const nowMs = params.nowMs ?? (() => Date.now());
   const { memberships } = await ensureDeviceRegistered(params.supabase, params.deviceId);
@@ -836,6 +1061,7 @@ export async function runBidirectionalSync(params: {
 
   const matchingCloudLedger = memberships.find((m) => m.ledger_id === localLedger.id);
   let activeLedgerId: Uuid = localLedger.id;
+  let needsPrePushPull = false;
 
   if (!matchingCloudLedger && memberships.length === 0) {
     await claimLedgerOnServer(params.supabase, {
@@ -845,33 +1071,26 @@ export async function runBidirectionalSync(params: {
       reportingCurrency: localLedger.reportingCurrency,
     });
   } else if (!matchingCloudLedger && memberships[0]) {
-    // User already has a cloud ledger (e.g. new device login); check if local DB is empty seed
-    const localTxCount =
-      params.runtime.db.driver.getFirst<{ cnt: number }>(
-        'SELECT count(*) AS cnt FROM transactions WHERE deleted_at IS NULL;',
-      )?.cnt ?? 0;
-    const localAccCount =
-      params.runtime.db.driver.getFirst<{ cnt: number }>(
-        'SELECT count(*) AS cnt FROM accounts WHERE deleted_at IS NULL;',
-      )?.cnt ?? 0;
-    if (localTxCount === 0 && localAccCount === 0) {
-      const cloud = memberships[0];
-      params.runtime.db.driver.withImmediateTransaction(() => {
-        params.runtime.db.driver.run('DELETE FROM sync_outbox;');
-        params.runtime.db.driver.run(
-          'UPDATE ledgers SET id = ?, name = ?, reporting_currency = ? WHERE id = ?;',
-          [cloud.ledger_id, cloud.name, cloud.reporting_currency, localLedger.id],
-        );
-      });
-      activeLedgerId = cloud.ledger_id as Uuid;
-    } else {
-      await claimLedgerOnServer(params.supabase, {
-        ledgerId: localLedger.id,
-        deviceId: params.deviceId,
-        name: localLedger.name,
-        reportingCurrency: localLedger.reportingCurrency,
-      });
+    const cloud = memberships[0];
+    rekeyLocalLedgerId(params.runtime, localLedger.id, cloud.ledger_id);
+    activeLedgerId = cloud.ledger_id as Uuid;
+    needsPrePushPull = true;
+  }
+
+  const hasStaleFkErrors = params.runtime.outboxRepo
+    .listAll()
+    .some((e) => e.lastErrorCode === 'PF202' || e.lastErrorCode === '23503');
+  if (needsPrePushPull || hasStaleFkErrors) {
+    if (hasStaleFkErrors) {
+      upsertLedgerSyncCursor(params.runtime, activeLedgerId, 0, nowMs());
     }
+    await pullRemoteChanges({
+      supabase: params.supabase,
+      runtime: params.runtime,
+      deviceId: params.deviceId,
+      ledgerId: activeLedgerId,
+      nowMs,
+    });
   }
 
   const push1 = await pushPendingOutbox({
@@ -880,6 +1099,7 @@ export async function runBidirectionalSync(params: {
     deviceId: params.deviceId,
     userId: params.userId,
     nowMs,
+    ignoreBackoff: params.ignoreBackoff,
   });
 
   const uploadedReceiptsCount = await syncLocalReceiptsToR2({

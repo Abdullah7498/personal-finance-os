@@ -138,9 +138,6 @@ export async function claimLocalLedgerIntoRuntime(params: {
       }
 
       for (const cat of target.categoryRepo.listByLedger(ledger.id, { includeArchived: true })) {
-        if (cat.isSystem) {
-          continue;
-        }
         target.outboxRepo.enqueue({
           scopeType: 'ledger',
           scopeId: ledger.id,
@@ -236,6 +233,152 @@ export async function claimLocalLedgerIntoRuntime(params: {
             ocr_status: rec.ocrStatus,
             ocr_text: rec.ocrText,
             storage_path: null,
+          },
+        });
+      }
+
+      const budgets = target.db.driver.getAll<{
+        id: string;
+        name: string;
+        period: string;
+        currency_code: string;
+        rollover: string;
+        overall_limit_minor: string | null;
+        starts_on: string;
+        ends_on: string | null;
+      }>(
+        'SELECT id, name, period, currency_code, rollover, overall_limit_minor, starts_on, ends_on FROM budgets WHERE ledger_id = ? AND deleted_at IS NULL;',
+        [ledger.id],
+      );
+      for (const b of budgets) {
+        target.outboxRepo.enqueue({
+          scopeType: 'ledger',
+          scopeId: ledger.id,
+          entity: 'budget',
+          entityId: assertUuid(b.id),
+          op: 'upsert',
+          baseVersion: null,
+          hlc: tickPersistedHlc(target.ctx),
+          changedFields: ['name', 'period', 'starts_on'],
+          payload: {
+            ledger_id: ledger.id,
+            name: b.name,
+            period: b.period,
+            currency_code: b.currency_code,
+            rollover: b.rollover,
+            overall_limit_minor: b.overall_limit_minor,
+            starts_on: b.starts_on,
+            ends_on: b.ends_on,
+          },
+        });
+      }
+
+      const budgetItems = target.db.driver.getAll<{
+        id: string;
+        budget_id: string;
+        category_id: string;
+        amount_minor: string;
+      }>(
+        'SELECT id, budget_id, category_id, amount_minor FROM budget_items WHERE ledger_id = ? AND deleted_at IS NULL;',
+        [ledger.id],
+      );
+      for (const item of budgetItems) {
+        target.outboxRepo.enqueue({
+          scopeType: 'ledger',
+          scopeId: ledger.id,
+          entity: 'budget_item',
+          entityId: assertUuid(item.id),
+          op: 'upsert',
+          baseVersion: null,
+          hlc: tickPersistedHlc(target.ctx),
+          changedFields: ['budget_id', 'category_id', 'amount_minor'],
+          payload: {
+            ledger_id: ledger.id,
+            budget_id: item.budget_id,
+            category_id: item.category_id,
+            amount_minor: item.amount_minor,
+          },
+        });
+      }
+
+      const goals = target.db.driver.getAll<{
+        id: string;
+        name: string;
+        currency_code: string;
+        target_amount_minor: string;
+        starting_amount_minor: string;
+        target_date: string | null;
+        linked_account_id: string | null;
+        tracking: string;
+        status: string;
+        icon: string | null;
+        color: string | null;
+        notes: string | null;
+      }>(
+        'SELECT id, name, currency_code, target_amount_minor, starting_amount_minor, target_date, linked_account_id, tracking, status, icon, color, notes FROM savings_goals WHERE ledger_id = ? AND deleted_at IS NULL;',
+        [ledger.id],
+      );
+      for (const g of goals) {
+        target.outboxRepo.enqueue({
+          scopeType: 'ledger',
+          scopeId: ledger.id,
+          entity: 'savings_goal',
+          entityId: assertUuid(g.id),
+          op: 'upsert',
+          baseVersion: null,
+          hlc: tickPersistedHlc(target.ctx),
+          changedFields: ['name', 'target_amount_minor', 'status'],
+          payload: {
+            ledger_id: ledger.id,
+            name: g.name,
+            currency_code: g.currency_code,
+            target_amount_minor: g.target_amount_minor,
+            starting_amount_minor: g.starting_amount_minor,
+            target_date: g.target_date,
+            linked_account_id: g.linked_account_id,
+            tracking: g.tracking,
+            status: g.status,
+            icon: g.icon,
+            color: g.color,
+            notes: g.notes,
+          },
+        });
+      }
+
+      const contribs = target.db.driver.getAll<{
+        id: string;
+        goal_id: string;
+        amount_minor: string;
+        currency_code: string;
+        fx_rate_to_goal: string;
+        goal_amount_minor: string;
+        contributed_on: string;
+        transaction_id: string | null;
+        note: string | null;
+      }>(
+        'SELECT id, goal_id, amount_minor, currency_code, fx_rate_to_goal, goal_amount_minor, contributed_on, transaction_id, note FROM goal_contributions WHERE ledger_id = ? AND deleted_at IS NULL;',
+        [ledger.id],
+      );
+      for (const c of contribs) {
+        target.outboxRepo.enqueue({
+          scopeType: 'ledger',
+          scopeId: ledger.id,
+          entity: 'goal_contribution',
+          entityId: assertUuid(c.id),
+          op: 'upsert',
+          baseVersion: null,
+          hlc: tickPersistedHlc(target.ctx),
+          changedFields: ['goal_id', 'amount_minor', 'contributed_on'],
+          payload: {
+            ledger_id: ledger.id,
+            goal_id: c.goal_id,
+            amount_minor: c.amount_minor,
+            currency_code: c.currency_code,
+            fx_rate_to_goal: c.fx_rate_to_goal,
+            goal_amount_minor: c.goal_amount_minor,
+            contributed_on: c.contributed_on,
+            transaction_id: c.transaction_id,
+            note: c.note,
           },
         });
       }

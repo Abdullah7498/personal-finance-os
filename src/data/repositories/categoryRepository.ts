@@ -232,8 +232,8 @@ export class CategoryRepository {
         const seed = DEFAULT_CATEGORY_SEEDS[i]!;
         const id = deterministicCategoryId(ledgerId, seed.slug);
         const existingRow = this.ctx.driver.getFirst<RawCategoryRow>(
-          'SELECT * FROM categories WHERE ledger_id = ? AND id = ?;',
-          [ledgerId, id],
+          'SELECT * FROM categories WHERE ledger_id = ? AND (id = ? OR slug = ?);',
+          [ledgerId, id, seed.slug],
         );
         if (existingRow) {
           if (existingRow.deleted_at === null) {

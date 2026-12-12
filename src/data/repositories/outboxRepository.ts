@@ -226,10 +226,12 @@ export class OutboxRepository {
     readonly maxCount?: number;
     readonly maxBytes?: number;
     readonly nowMs?: number;
+    readonly ignoreBackoff?: boolean;
   }): OutboxEntry[] {
     const maxCount = options?.maxCount ?? DEFAULT_OUTBOX_BATCH_LIMIT;
     const maxBytes = options?.maxBytes ?? DEFAULT_OUTBOX_BATCH_MAX_BYTES;
     const now = options?.nowMs ?? this.ctx.nowMs();
+    const ignoreBackoff = options?.ignoreBackoff ?? false;
     if (maxCount <= 0 || maxBytes <= 0) {
       return [];
     }
@@ -244,7 +246,8 @@ export class OutboxRepository {
 
     for (const row of rows) {
       const isDeferred =
-        row.status !== 'pending' || (row.next_attempt_at !== null && row.next_attempt_at > now);
+        row.status !== 'pending' ||
+        (!ignoreBackoff && row.next_attempt_at !== null && row.next_attempt_at > now);
 
       if (isDeferred) {
         blockedEntityIds.add(row.entity_id);

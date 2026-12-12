@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 
 import { createMonotonicUuidv7Generator } from '@/core/ids';
 import { logger } from '@/lib/logger';
+import { expoRandomBytes } from '@/services/security';
 import { getSupabaseClient, getSupabaseEnvConfig } from './supabaseClient';
 
 const ACTIVE_IDENTITY_KEY = 'pfos.auth.active_identity';
@@ -96,12 +97,13 @@ export async function clearStoredAuthIdentity(store: SecureStoreLike = SecureSto
 
 export async function getOrCreateStableDeviceId(
   store: SecureStoreLike = SecureStore,
+  randomBytes: (size: number) => Uint8Array = expoRandomBytes,
 ): Promise<string> {
   const existing = await store.getItemAsync(DEVICE_ID_KEY);
   if (existing && /^[0-9a-f-]{36}$/i.test(existing)) {
     return existing.toLowerCase();
   }
-  const created = createMonotonicUuidv7Generator()().toLowerCase();
+  const created = createMonotonicUuidv7Generator(randomBytes)().toLowerCase();
   await store.setItemAsync(DEVICE_ID_KEY, created);
   return created;
 }

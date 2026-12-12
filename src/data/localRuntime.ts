@@ -461,6 +461,10 @@ export class LocalFinanceRuntime {
     this.ledgerId = ledger.id;
   }
 
+  setActiveLedgerId(nextLedgerId: Uuid): void {
+    this.ledgerId = nextLedgerId;
+  }
+
   getSnapshot(): LedgerSnapshot {
     const ledger = this.ledgerRepo.getById(this.ledgerId)!;
     const rawAccounts = this.accountRepo.listByLedger(this.ledgerId, { includeArchived: false });
@@ -1330,10 +1334,6 @@ export class LocalFinanceRuntime {
     },
   ): CategoryRecord {
     return this.categoryRepo.update(this.ledgerId, categoryId, patch);
-  }
-
-  setActiveLedgerId(nextLedgerId: Uuid): void {
-    this.ledgerId = nextLedgerId;
   }
 
   /**
