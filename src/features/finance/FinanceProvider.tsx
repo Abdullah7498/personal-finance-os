@@ -20,8 +20,11 @@ import {
   deriveSnapshotBudgetSummary,
   openLocalFinanceRuntime,
   type AccountKind,
+  type CreateCategorizedTransactionParams,
   type LedgerSnapshot,
   type LocalFinanceRuntime,
+  type SplitTenderLegParams,
+  type UpdateTransactionDetailsPatch,
 } from '@/data/localRuntime';
 import type {
   AccountRecord,
@@ -91,17 +94,9 @@ export interface CreateAccountParams {
   readonly fxRateToReporting?: string;
 }
 
-export interface CreateCategorizedTxParams {
-  readonly type: 'expense' | 'income' | 'refund';
-  readonly accountId: Uuid;
-  readonly categoryId: Uuid;
-  readonly amountMinorPositive: bigint;
-  readonly localDate: string;
-  readonly description?: string | null;
-  readonly notes?: string | null;
-  readonly source?: 'manual' | 'receipt';
-  readonly fxRateToReporting?: string;
-}
+export type { SplitTenderLegParams };
+
+export type CreateCategorizedTxParams = CreateCategorizedTransactionParams;
 
 export interface CreateTransferTxParams {
   readonly fromAccountId: Uuid;
@@ -114,13 +109,7 @@ export interface CreateTransferTxParams {
   readonly outFxRateToReporting?: string;
 }
 
-export interface UpdateTxPatchParams {
-  readonly description?: string | null;
-  readonly notes?: string | null;
-  readonly localDate?: string;
-  readonly categoryId?: Uuid;
-  readonly amountMinorPositive?: bigint;
-}
+export type UpdateTxPatchParams = UpdateTransactionDetailsPatch;
 
 export interface CreateSavingsGoalParams {
   readonly name: string;

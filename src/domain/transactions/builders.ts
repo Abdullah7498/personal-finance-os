@@ -35,6 +35,10 @@ export interface CategorizedLineDraft {
   readonly categoryId: Uuid;
   /** Signed minor units (positive for income/refund, negative for expense). */
   readonly amountMinor: bigint;
+  /** Optional per-line account override for multi-account split-tender expense/income. */
+  readonly accountId?: Uuid;
+  /** Optional per-line FX snapshot override when a split leg uses a different account currency. */
+  readonly fxRate?: FxRate;
   readonly memo?: string | null;
 }
 
@@ -47,17 +51,18 @@ export function buildCategorizedTransaction(
   },
   context: TransactionValidationContext,
 ): TransactionAggregate {
-  const account = context.accountsById.get(params.accountId);
-  const lineCurrency = account ? account.currency : params.fxRate.base;
-
   const builtLines: TransactionLine[] = params.lines.map((draft, index) => {
+    const lineAccountId = draft.accountId ?? params.accountId;
+    const lineFxRate = draft.fxRate ?? params.fxRate;
+    const account = context.accountsById.get(lineAccountId);
+    const lineCurrency = account ? account.currency : lineFxRate.base;
     const money = createMoney(draft.amountMinor, lineCurrency);
-    const snapshot = createFxSnapshot(money, params.fxRate);
+    const snapshot = createFxSnapshot(money, lineFxRate);
     return Object.freeze({
       id: draft.id,
       position: index,
       role: params.lines.length === 1 ? 'primary' : 'split',
-      accountId: params.accountId,
+      accountId: lineAccountId,
       categoryId: draft.categoryId,
       amountMinor: money.amountMinor,
       currency: money.currency,

@@ -5,6 +5,8 @@ import {
   Check,
   Delete,
   Image as ImageIcon,
+  Layers,
+  Plus,
   ReceiptText,
   Sparkles,
   Trash2,
@@ -18,17 +20,25 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { getCurrency, parseFxRateString } from '@/core/currency';
+import { getCurrency, parseFxRateString, type CurrencyCode } from '@/core/currency';
 import type { Uuid } from '@/core/ids';
-import { createMoney, formatMoney, parseMoneyInput } from '@/core/money';
+import { createMoney, formatMoney, formatMoneyParts, parseMoneyInput } from '@/core/money';
 import { isValidIsoLocalDate } from '@/core/time';
 import { formatUtcDateToIso, shiftIsoDate } from '@/data/localRuntime';
+import {
+  computeEvenSplitLegAmounts,
+  computeFillRemainingForLeg,
+  evaluateSplitTenderLegs,
+  type SplitTenderLegInput,
+} from '@/domain/transactions';
 import { useFinance } from '@/features/finance/FinanceProvider';
+import { formatAccountKindLabel } from '@/features/finance/formatters';
 import { ReceiptViewerModal } from '@/features/receipts/ReceiptViewerModal';
 import {
   formatReceiptFileSize,
@@ -39,6 +49,32 @@ import { Button, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 type EntryMode = 'expense' | 'income' | 'transfer';
+
+interface SplitLegDraft {
+  readonly key: string;
+  readonly accountId: Uuid;
+  readonly amountText: string;
+}
+
+function tryParsePositiveMinor(text: string, currency: CurrencyCode): bigint | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = parseMoneyInput(trimmed, currency);
+    return parsed.amountMinor > 0n ? parsed.amountMinor : null;
+  } catch {
+    return null;
+  }
+}
+
+function minorToEditableString(minor: bigint, currency: CurrencyCode): string {
+  const parts = formatMoneyParts(createMoney(minor, currency), {
+    currencyDisplay: 'none',
+    grouping: 'intl',
+    hideZeroMinor: true,
+  });
+  return parts.formatted.replace(/,/g, '');
+}
 
 const KEYPAD_ROWS = [
   ['1', '2', '3'],
@@ -121,6 +157,11 @@ export function AddTransactionScreen() {
   const [viewerVisible, setViewerVisible] = useState(false);
   const stagedUriRef = useRef<string | null>(null);
 
+  // Split-tender / multi-account payment state (Expense & Income only)
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [splitLegs, setSplitLegs] = useState<readonly SplitLegDraft[]>([]);
+  const legKeySeqRef = useRef(1);
+
   const accounts = useMemo(() => snapshot?.accounts.map((a) => a.account) ?? [], [snapshot]);
   const filteredCategories = useMemo(() => {
     if (!snapshot || mode === 'transfer') return [];
@@ -175,16 +216,132 @@ export function AddTransactionScreen() {
     accounts.find((a) => a.id === toAccountId && a.id !== fromAccount.id) ??
     accounts.find((a) => a.id !== fromAccount.id) ??
     null;
-  const fromCurrencyDef = getCurrency(fromAccount.currency);
   const reportingCurrency = snapshot.ledger.reportingCurrency;
+
+  // Determine currency eligible for multi-account split-tender (>= 2 active accounts in same currency)
+  const sameCurrencyAsSelected = accounts.filter((a) => a.currency === fromAccount.currency);
+  const reportingCurrencyAccounts = accounts.filter((a) => a.currency === reportingCurrency);
+  let splitCurrency: CurrencyCode | null = null;
+  if (sameCurrencyAsSelected.length >= 2) {
+    splitCurrency = fromAccount.currency;
+  } else if (reportingCurrencyAccounts.length >= 2) {
+    splitCurrency = reportingCurrency;
+  } else {
+    const countsByCur = new Map<CurrencyCode, number>();
+    for (const acc of accounts) {
+      countsByCur.set(acc.currency, (countsByCur.get(acc.currency) ?? 0) + 1);
+    }
+    for (const [cur, count] of countsByCur.entries()) {
+      if (count >= 2) {
+        splitCurrency = cur;
+        break;
+      }
+    }
+  }
+  const eligibleSplitAccounts = splitCurrency
+    ? accounts.filter((a) => a.currency === splitCurrency)
+    : [];
+  const canSplitAcrossAccounts = mode !== 'transfer' && eligibleSplitAccounts.length >= 2;
+  const activeSplitMode = canSplitAcrossAccounts && splitEnabled;
+
+  const activeCurrency: CurrencyCode =
+    activeSplitMode && splitCurrency ? splitCurrency : fromAccount.currency;
+  const fromCurrencyDef = getCurrency(activeCurrency);
   const isCrossCurrencyTransfer =
     mode === 'transfer' && toAccount !== null && fromAccount.currency !== toAccount.currency;
   const needsManualFx =
-    (mode !== 'transfer' && fromAccount.currency !== reportingCurrency) ||
+    (mode !== 'transfer' && activeCurrency !== reportingCurrency) ||
     (mode === 'transfer' &&
       toAccount !== null &&
       fromAccount.currency !== reportingCurrency &&
       toAccount.currency !== reportingCurrency);
+
+  const parsedTotalMinor = tryParsePositiveMinor(amountInput, activeCurrency);
+  const parsedSplitLegInputs: readonly SplitTenderLegInput[] = activeSplitMode
+    ? splitLegs.map((leg) => ({
+        accountId: leg.accountId,
+        amountMinor: tryParsePositiveMinor(leg.amountText, activeCurrency),
+      }))
+    : [];
+  const splitEvaluation = activeSplitMode
+    ? evaluateSplitTenderLegs(parsedTotalMinor, parsedSplitLegInputs)
+    : null;
+
+  const handleToggleSplitMode = (nextEnabled: boolean) => {
+    setErrorMessage(null);
+    if (!nextEnabled) {
+      setSplitEnabled(false);
+      return;
+    }
+    if (eligibleSplitAccounts.length < 2) {
+      return;
+    }
+    const firstAcc =
+      eligibleSplitAccounts.find((a) => a.id === fromAccount.id) ?? eligibleSplitAccounts[0]!;
+    const secondAcc = eligibleSplitAccounts.find((a) => a.id !== firstAcc.id)!;
+    const key1 = `leg-${legKeySeqRef.current++}`;
+    const key2 = `leg-${legKeySeqRef.current++}`;
+    setSplitLegs([
+      { key: key1, accountId: firstAcc.id, amountText: '' },
+      { key: key2, accountId: secondAcc.id, amountText: '' },
+    ]);
+    setSplitEnabled(true);
+    void Haptics.selectionAsync();
+  };
+
+  const handleUpdateLegAccount = (legKey: string, nextAccountId: Uuid) => {
+    setErrorMessage(null);
+    setSplitLegs((prev) =>
+      prev.map((leg) => (leg.key === legKey ? { ...leg, accountId: nextAccountId } : leg)),
+    );
+  };
+
+  const handleUpdateLegAmount = (legKey: string, nextAmountText: string) => {
+    setErrorMessage(null);
+    setSplitLegs((prev) =>
+      prev.map((leg) => (leg.key === legKey ? { ...leg, amountText: nextAmountText } : leg)),
+    );
+  };
+
+  const handleAddSplitLeg = () => {
+    setErrorMessage(null);
+    const usedIds = new Set(splitLegs.map((l) => l.accountId));
+    const nextAcc =
+      eligibleSplitAccounts.find((a) => !usedIds.has(a.id)) ?? eligibleSplitAccounts[0];
+    if (!nextAcc) return;
+    const nextKey = `leg-${legKeySeqRef.current++}`;
+    setSplitLegs((prev) => [...prev, { key: nextKey, accountId: nextAcc.id, amountText: '' }]);
+    void Haptics.selectionAsync();
+  };
+
+  const handleRemoveSplitLeg = (legKey: string) => {
+    if (splitLegs.length <= 2) return;
+    setErrorMessage(null);
+    setSplitLegs((prev) => prev.filter((leg) => leg.key !== legKey));
+    void Haptics.selectionAsync();
+  };
+
+  const handleSplitEvenly = () => {
+    if (!parsedTotalMinor || parsedTotalMinor <= 0n || splitLegs.length < 2) return;
+    const evenAmounts = computeEvenSplitLegAmounts(parsedTotalMinor, splitLegs.length);
+    setSplitLegs((prev) =>
+      prev.map((leg, idx) => ({
+        ...leg,
+        amountText: minorToEditableString(evenAmounts[idx]!, activeCurrency),
+      })),
+    );
+    setErrorMessage(null);
+    void Haptics.selectionAsync();
+  };
+
+  const handleFillRemainingForLeg = (legIndex: number) => {
+    const restMinor = computeFillRemainingForLeg(parsedTotalMinor, parsedSplitLegInputs, legIndex);
+    if (restMinor <= 0n) return;
+    const target = splitLegs[legIndex];
+    if (!target) return;
+    handleUpdateLegAmount(target.key, minorToEditableString(restMinor, activeCurrency));
+    void Haptics.selectionAsync();
+  };
 
   const handleClose = () => {
     const uriToDiscard = stagedUriRef.current;
@@ -406,7 +563,7 @@ export function AddTransactionScreen() {
 
     let parsedOut;
     try {
-      parsedOut = parseMoneyInput(amountInput, fromAccount.currency);
+      parsedOut = parseMoneyInput(amountInput, activeCurrency);
     } catch {
       setErrorMessage('Enter an amount greater than zero.');
       return;
@@ -420,9 +577,28 @@ export function AddTransactionScreen() {
       try {
         parseFxRateString(fxRateInput);
       } catch {
-        setErrorMessage(
-          `Enter a valid FX rate (1 ${fromAccount.currency} in ${reportingCurrency}).`,
-        );
+        setErrorMessage(`Enter a valid FX rate (1 ${activeCurrency} in ${reportingCurrency}).`);
+        return;
+      }
+    }
+
+    if (activeSplitMode) {
+      if (!splitEvaluation || !splitEvaluation.isValid) {
+        if (splitEvaluation?.hasDuplicateAccount) {
+          setErrorMessage('Choose a different account for each payment leg.');
+        } else if (splitEvaluation?.hasInvalidAmount) {
+          setErrorMessage('Enter an amount greater than zero for every payment leg.');
+        } else if (splitEvaluation && splitEvaluation.remainingMinor > 0n) {
+          setErrorMessage(
+            `Allocate the remaining ${formatMoney(createMoney(splitEvaluation.remainingMinor, activeCurrency))} across accounts.`,
+          );
+        } else if (splitEvaluation && splitEvaluation.overAllocatedMinor > 0n) {
+          setErrorMessage(
+            `Split legs exceed the total by ${formatMoney(createMoney(splitEvaluation.overAllocatedMinor, activeCurrency))}.`,
+          );
+        } else {
+          setErrorMessage('Split legs must sum exactly to the total amount.');
+        }
         return;
       }
     }
@@ -463,9 +639,17 @@ export function AddTransactionScreen() {
           setErrorMessage('Select a category.');
           return;
         }
+        const resolvedSplitLegs = activeSplitMode
+          ? splitLegs.map((leg, idx) => ({
+              accountId: leg.accountId,
+              amountMinorPositive: parsedSplitLegInputs[idx]!.amountMinor!,
+              fxRateToReporting: needsManualFx ? fxRateInput.trim() : undefined,
+            }))
+          : undefined;
+
         const created = createCategorizedTransaction({
           type: mode,
-          accountId: fromAccount.id,
+          accountId: resolvedSplitLegs ? resolvedSplitLegs[0]!.accountId : fromAccount.id,
           categoryId: effectiveCategoryId,
           amountMinorPositive: parsedOut.amountMinor,
           localDate: localDate.trim(),
@@ -473,6 +657,7 @@ export function AddTransactionScreen() {
           notes,
           source: stagedReceipt ? 'receipt' : 'manual',
           fxRateToReporting: needsManualFx ? fxRateInput.trim() : undefined,
+          splitLegs: resolvedSplitLegs,
         });
         if (stagedReceipt) {
           await attachReceiptToTransaction(created.aggregate.id, stagedReceipt);
@@ -512,6 +697,9 @@ export function AddTransactionScreen() {
                 accessibilityState={{ selected: active }}
                 onPress={() => {
                   setMode(item);
+                  if (item === 'transfer') {
+                    setSplitEnabled(false);
+                  }
                   setErrorMessage(null);
                 }}
                 style={[styles.segmentBtn, active ? styles.segmentBtnActive : undefined]}
@@ -539,17 +727,42 @@ export function AddTransactionScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* Centered Amount Display */}
+        {/* Centered Amount Display (interactive input when split mode hides custom keypad) */}
         <View style={styles.amountDisplayWrap}>
           <Text variant="caption" tone="tertiary">
-            {mode === 'transfer' ? `Sending from ${fromAccount.name}` : fromAccount.currency}
+            {mode === 'transfer'
+              ? `Sending from ${fromAccount.name}`
+              : activeSplitMode
+                ? `Total ${mode} (${activeCurrency})`
+                : activeCurrency}
           </Text>
-          <Text variant="balanceHero" style={styles.amountText}>
-            <Text variant="balanceSection" tone="secondary">
-              {fromCurrencyDef.symbol}{' '}
+          {activeSplitMode ? (
+            <View style={styles.splitTotalInputRow}>
+              <Text variant="balanceSection" tone="secondary">
+                {fromCurrencyDef.symbol}
+              </Text>
+              <TextInput
+                accessibilityLabel="Total split amount"
+                value={amountInput}
+                onChangeText={(val) => {
+                  setErrorMessage(null);
+                  setAmountEditedByUser(true);
+                  setAmountInput(val);
+                }}
+                keyboardType="decimal-pad"
+                placeholder="0"
+                placeholderTextColor={colors.text.tertiary}
+                style={styles.splitTotalInput}
+              />
+            </View>
+          ) : (
+            <Text variant="balanceHero" style={styles.amountText}>
+              <Text variant="balanceSection" tone="secondary">
+                {fromCurrencyDef.symbol}{' '}
+              </Text>
+              {amountInput.length > 0 ? amountInput : '0'}
             </Text>
-            {amountInput.length > 0 ? amountInput : '0'}
-          </Text>
+          )}
         </View>
 
         {errorMessage ? (
@@ -775,33 +988,248 @@ export function AddTransactionScreen() {
           </Surface>
         ) : null}
 
-        {/* Account picker */}
-        <View style={styles.pickerGroup}>
-          <Text variant="caption" tone="secondary">
-            {mode === 'transfer' ? 'From account' : 'Account'}
-          </Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipRow}
-          >
-            {accounts.map((acc) => {
-              const selected = acc.id === fromAccount.id;
-              return (
+        {/* Split-tender toggle (Expense & Income when 2+ same-currency active accounts exist) */}
+        {canSplitAcrossAccounts ? (
+          <Surface level="surface1" radius="md" padding={3} style={styles.splitToggleCard}>
+            <View style={styles.splitToggleRow}>
+              <View style={styles.splitToggleTextCol}>
+                <View style={styles.receiptHeaderRow}>
+                  <Layers color={colors.accent.primary} size={16} strokeWidth={1.75} />
+                  <Text variant="bodyMedium">Split across accounts</Text>
+                </View>
+                <Text variant="caption" tone="tertiary">
+                  {mode === 'expense'
+                    ? 'Pay one expense from 2 or more accounts at once'
+                    : 'Receive one income across 2 or more accounts'}
+                </Text>
+              </View>
+              <Switch
+                accessibilityLabel="Split across accounts"
+                value={activeSplitMode}
+                onValueChange={handleToggleSplitMode}
+                trackColor={{ false: colors.bg.surface3, true: colors.accent.subtle }}
+                thumbColor={activeSplitMode ? colors.accent.primary : colors.text.secondary}
+              />
+            </View>
+          </Surface>
+        ) : null}
+
+        {/* Account picker (single account) OR Split-tender payment legs */}
+        {activeSplitMode && splitEvaluation ? (
+          <Surface level="surface1" radius="md" padding={3} style={styles.splitCard}>
+            <View style={styles.splitHeaderRow}>
+              <View style={styles.splitStatusCol}>
+                <Text variant="bodyMedium">Payment legs ({splitLegs.length})</Text>
+                <Text variant="caption" tone="secondary">
+                  Allocated{' '}
+                  {formatMoney(createMoney(splitEvaluation.allocatedMinor, activeCurrency))} of{' '}
+                  {formatMoney(createMoney(splitEvaluation.totalMinor, activeCurrency))}
+                </Text>
+              </View>
+
+              {splitEvaluation.isValid ? (
+                <View style={[styles.splitStatusPill, styles.splitStatusMatched]}>
+                  <Check color={colors.accent.primary} size={12} strokeWidth={2.5} />
+                  <Text variant="caption" tone="accent">
+                    Matched
+                  </Text>
+                </View>
+              ) : splitEvaluation.hasDuplicateAccount ? (
+                <View style={[styles.splitStatusPill, styles.splitStatusDanger]}>
+                  <Text variant="caption" tone="danger">
+                    Duplicate account
+                  </Text>
+                </View>
+              ) : splitEvaluation.overAllocatedMinor > 0n ? (
+                <View style={[styles.splitStatusPill, styles.splitStatusDanger]}>
+                  <Text variant="caption" tone="danger">
+                    Over{' '}
+                    {formatMoney(createMoney(splitEvaluation.overAllocatedMinor, activeCurrency))}
+                  </Text>
+                </View>
+              ) : splitEvaluation.totalMinor > 0n ? (
+                <View style={styles.splitStatusPill}>
+                  <Text variant="caption" tone="secondary">
+                    Left {formatMoney(createMoney(splitEvaluation.remainingMinor, activeCurrency))}
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.splitStatusPill}>
+                  <Text variant="caption" tone="tertiary">
+                    Enter total
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            {parsedTotalMinor !== null && parsedTotalMinor > 0n ? (
+              <View style={styles.splitToolsRow}>
                 <Pressable
-                  key={acc.id}
                   accessibilityRole="button"
-                  onPress={() => setAccountId(acc.id)}
-                  style={[styles.chip, selected ? styles.chipActive : undefined]}
+                  accessibilityLabel="Split evenly across legs"
+                  onPress={handleSplitEvenly}
+                  style={({ pressed }) => [
+                    styles.inlineChipBtn,
+                    pressed ? styles.receiptActionPillPressed : undefined,
+                  ]}
                 >
-                  <Text variant="caption" tone={selected ? 'accent' : 'secondary'}>
-                    {acc.name} ({acc.currency})
+                  <Text variant="caption" tone="accent">
+                    Split evenly
                   </Text>
                 </Pressable>
-              );
-            })}
-          </ScrollView>
-        </View>
+              </View>
+            ) : null}
+
+            <View style={styles.splitLegsList}>
+              {splitLegs.map((leg, idx) => {
+                const selectedAcc = eligibleSplitAccounts.find((a) => a.id === leg.accountId);
+                const otherSelectedIds = new Set(
+                  splitLegs
+                    .filter((other) => other.key !== leg.key)
+                    .map((other) => other.accountId),
+                );
+                const restForThisLeg = computeFillRemainingForLeg(
+                  parsedTotalMinor,
+                  parsedSplitLegInputs,
+                  idx,
+                );
+                const currentLegMinor = parsedSplitLegInputs[idx]?.amountMinor ?? null;
+                const showFillRest = restForThisLeg > 0n && currentLegMinor !== restForThisLeg;
+
+                return (
+                  <View key={leg.key} style={styles.splitLegBox}>
+                    <View style={styles.splitLegTopRow}>
+                      <View style={styles.splitLegTitleRow}>
+                        <Text variant="caption" tone="secondary">
+                          Account {idx + 1}
+                        </Text>
+                        {selectedAcc ? (
+                          <Text variant="caption" tone="tertiary">
+                            {formatAccountKindLabel(selectedAcc.kind)}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View style={styles.splitLegActionsRow}>
+                        {showFillRest ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Fill remaining into account ${idx + 1}`}
+                            onPress={() => handleFillRemainingForLeg(idx)}
+                            style={styles.inlineChipBtn}
+                          >
+                            <Text variant="caption" tone="accent">
+                              Fill rest
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                        {splitLegs.length > 2 ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Remove account ${idx + 1}`}
+                            onPress={() => handleRemoveSplitLeg(leg.key)}
+                            style={styles.inlineDangerChipBtn}
+                          >
+                            <Trash2 color={colors.semantic.danger} size={12} strokeWidth={2} />
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.chipRow}
+                    >
+                      {eligibleSplitAccounts.map((acc) => {
+                        const selected = acc.id === leg.accountId;
+                        const usedElsewhere = otherSelectedIds.has(acc.id);
+                        return (
+                          <Pressable
+                            key={acc.id}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Leg ${idx + 1} account ${acc.name}`}
+                            onPress={() => handleUpdateLegAccount(leg.key, acc.id)}
+                            style={[
+                              styles.legChip,
+                              selected ? styles.chipActive : undefined,
+                              usedElsewhere && !selected ? styles.legChipUsedElsewhere : undefined,
+                            ]}
+                          >
+                            <Text
+                              variant="caption"
+                              tone={selected ? 'accent' : usedElsewhere ? 'tertiary' : 'secondary'}
+                            >
+                              {acc.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+
+                    <View style={styles.legAmountInputWrap}>
+                      <Text variant="subhead" tone="secondary">
+                        {fromCurrencyDef.symbol}
+                      </Text>
+                      <TextInput
+                        accessibilityLabel={`Payment leg ${idx + 1} amount`}
+                        value={leg.amountText}
+                        onChangeText={(val) => handleUpdateLegAmount(leg.key, val)}
+                        keyboardType="decimal-pad"
+                        placeholder="0"
+                        placeholderTextColor={colors.text.tertiary}
+                        style={styles.legAmountInput}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+
+            {splitLegs.length < eligibleSplitAccounts.length ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Add another account"
+                onPress={handleAddSplitLeg}
+                style={({ pressed }) => [
+                  styles.addLegBtn,
+                  pressed ? styles.receiptActionPillPressed : undefined,
+                ]}
+              >
+                <Plus color={colors.accent.primary} size={15} strokeWidth={2} />
+                <Text variant="caption" tone="accent">
+                  Add another account
+                </Text>
+              </Pressable>
+            ) : null}
+          </Surface>
+        ) : (
+          <View style={styles.pickerGroup}>
+            <Text variant="caption" tone="secondary">
+              {mode === 'transfer' ? 'From account' : 'Account'}
+            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chipRow}
+            >
+              {accounts.map((acc) => {
+                const selected = acc.id === fromAccount.id;
+                return (
+                  <Pressable
+                    key={acc.id}
+                    accessibilityRole="button"
+                    onPress={() => setAccountId(acc.id)}
+                    style={[styles.chip, selected ? styles.chipActive : undefined]}
+                  >
+                    <Text variant="caption" tone={selected ? 'accent' : 'secondary'}>
+                      {acc.name} ({acc.currency})
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
 
         {/* Destination account for transfer OR Category picker for expense/income */}
         {mode === 'transfer' ? (
@@ -889,7 +1317,7 @@ export function AddTransactionScreen() {
         {needsManualFx ? (
           <View style={styles.pickerGroup}>
             <Text variant="caption" tone="secondary">
-              Exchange rate (1 {fromAccount.currency} in {reportingCurrency})
+              Exchange rate (1 {activeCurrency} in {reportingCurrency})
             </Text>
             <TextInput
               value={fxRateInput}
@@ -960,38 +1388,61 @@ export function AddTransactionScreen() {
         />
       </ScrollView>
 
-      {/* Lower thumb zone: custom numeric keypad + primary save CTA */}
+      {/* Lower thumb zone: custom numeric keypad (single-account) + primary save CTA */}
       <View style={styles.keypadArea}>
-        <View style={styles.keypadGrid}>
-          {KEYPAD_ROWS.map((row, rowIdx) => (
-            <View key={rowIdx} style={styles.keypadRow}>
-              {row.map((key) => (
-                <Pressable
-                  key={key}
-                  accessibilityRole="button"
-                  accessibilityLabel={key === 'BACKSPACE' ? 'Delete digit' : key}
-                  onPress={() => handleKeypadPress(key)}
-                  style={({ pressed }) => [
-                    styles.keypadKey,
-                    pressed ? styles.keypadKeyPressed : undefined,
-                  ]}
-                >
-                  {key === 'BACKSPACE' ? (
-                    <Delete color={colors.text.primary} size={20} strokeWidth={1.75} />
-                  ) : (
-                    <Text variant="screenTitle">{key}</Text>
-                  )}
-                </Pressable>
-              ))}
-            </View>
-          ))}
-        </View>
+        {!activeSplitMode ? (
+          <View style={styles.keypadGrid}>
+            {KEYPAD_ROWS.map((row, rowIdx) => (
+              <View key={rowIdx} style={styles.keypadRow}>
+                {row.map((key) => (
+                  <Pressable
+                    key={key}
+                    accessibilityRole="button"
+                    accessibilityLabel={key === 'BACKSPACE' ? 'Delete digit' : key}
+                    onPress={() => handleKeypadPress(key)}
+                    style={({ pressed }) => [
+                      styles.keypadKey,
+                      pressed ? styles.keypadKeyPressed : undefined,
+                    ]}
+                  >
+                    {key === 'BACKSPACE' ? (
+                      <Delete color={colors.text.primary} size={20} strokeWidth={1.75} />
+                    ) : (
+                      <Text variant="screenTitle">{key}</Text>
+                    )}
+                  </Pressable>
+                ))}
+              </View>
+            ))}
+          </View>
+        ) : splitEvaluation ? (
+          <View style={styles.splitFooterRow}>
+            <Text variant="caption" tone="secondary">
+              {splitEvaluation.isValid
+                ? `${splitLegs.length} accounts matched`
+                : splitEvaluation.hasDuplicateAccount
+                  ? 'Each leg must use a distinct account'
+                  : splitEvaluation.overAllocatedMinor > 0n
+                    ? `Over by ${formatMoney(createMoney(splitEvaluation.overAllocatedMinor, activeCurrency))}`
+                    : splitEvaluation.totalMinor > 0n
+                      ? `Remaining ${formatMoney(createMoney(splitEvaluation.remainingMinor, activeCurrency))}`
+                      : 'Enter total and account split amounts'}
+            </Text>
+            <Text variant="caption" tone={splitEvaluation.isValid ? 'accent' : 'tertiary'}>
+              {formatMoney(createMoney(splitEvaluation.allocatedMinor, activeCurrency))}
+            </Text>
+          </View>
+        ) : null}
 
         <Button
           label={saving ? 'Saving…' : ctaLabel}
           variant="primary"
           onPress={() => void handleSave()}
-          disabled={saving || (mode === 'transfer' && accounts.length < 2)}
+          disabled={
+            saving ||
+            (mode === 'transfer' && accounts.length < 2) ||
+            (activeSplitMode && !(splitEvaluation?.isValid ?? false))
+          }
           fullWidth
         />
       </View>
@@ -1068,6 +1519,138 @@ const styles = StyleSheet.create({
   },
   amountText: {
     textAlign: 'center',
+  },
+  splitTotalInputRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'center',
+    gap: spacing[2],
+    paddingHorizontal: spacing[4],
+    paddingVertical: spacing[1],
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface1,
+    minWidth: 180,
+  },
+  splitTotalInput: {
+    ...typography.balanceHero,
+    color: colors.text.primary,
+    minWidth: 96,
+    textAlign: 'center',
+    paddingVertical: 2,
+  },
+  splitToggleCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.hairline,
+  },
+  splitToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[3],
+  },
+  splitToggleTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  splitCard: {
+    gap: spacing[3],
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.hairline,
+  },
+  splitHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+  },
+  splitStatusCol: {
+    flex: 1,
+    gap: 2,
+  },
+  splitStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing[3],
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.bg.surface2,
+  },
+  splitStatusMatched: {
+    backgroundColor: colors.accent.subtle,
+  },
+  splitStatusDanger: {
+    backgroundColor: colors.semantic.dangerSubtle,
+  },
+  splitToolsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  splitLegsList: {
+    gap: spacing[2],
+  },
+  splitLegBox: {
+    backgroundColor: colors.bg.surface2,
+    borderRadius: radii.sm,
+    padding: spacing[3],
+    gap: spacing[2],
+  },
+  splitLegTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+  },
+  splitLegTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  splitLegActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  legChip: {
+    minHeight: 32,
+    paddingHorizontal: spacing[3],
+    borderRadius: radii.pill,
+    backgroundColor: colors.bg.surface3,
+    justifyContent: 'center',
+  },
+  legChipUsedElsewhere: {
+    opacity: 0.55,
+  },
+  legAmountInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+    backgroundColor: colors.bg.surface1,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing[3],
+    minHeight: 42,
+  },
+  legAmountInput: {
+    flex: 1,
+    ...typography.bodyMedium,
+    color: colors.text.primary,
+    paddingVertical: 6,
+  },
+  addLegBtn: {
+    minHeight: 38,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing[2],
+  },
+  splitFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
   },
   errorBanner: {
     borderWidth: StyleSheet.hairlineWidth,

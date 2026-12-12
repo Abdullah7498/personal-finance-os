@@ -6,13 +6,15 @@ import {
   ChevronDown,
   ChevronUp,
   Image as ImageIcon,
+  Layers,
   Pencil,
+  Plus,
   ReceiptText,
   RotateCcw,
   Trash2,
   X,
 } from 'lucide-react-native';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -25,19 +27,51 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { getCurrency, type CurrencyCode } from '@/core/currency';
 import type { Uuid } from '@/core/ids';
-import { absBigInt, createMoney, formatMoneyParts, parseMoneyInput } from '@/core/money';
+import {
+  absBigInt,
+  createMoney,
+  formatMoney,
+  formatMoneyParts,
+  parseMoneyInput,
+} from '@/core/money';
 import { isValidIsoLocalDate } from '@/core/time';
+import {
+  evaluateSplitTenderLegs,
+  sumSplitLegMinors,
+  summarizeTransactionLegs,
+  type SplitTenderLegInput,
+} from '@/domain/transactions';
 import { useFinance } from '@/features/finance/FinanceProvider';
 import {
+  formatAccountKindLabel,
   formatSectionDateLabel,
   formatTransactionPresentation,
   formatTransactionTypeLabel,
+  resolveAccountIcon,
 } from '@/features/finance/formatters';
 import { ReceiptViewerModal } from '@/features/receipts/ReceiptViewerModal';
 import { formatReceiptFileSize } from '@/features/receipts/receiptWorkflow';
 import { Button, Divider, MoneyText, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
+
+interface EditSplitLegDraft {
+  readonly key: string;
+  readonly accountId: Uuid;
+  readonly amountText: string;
+}
+
+function tryParsePositiveMinor(text: string, currency: CurrencyCode): bigint | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = parseMoneyInput(trimmed, currency);
+    return parsed.amountMinor > 0n ? parsed.amountMinor : null;
+  } catch {
+    return null;
+  }
+}
 
 export function TransactionDetailScreen() {
   const router = useRouter();
@@ -82,6 +116,8 @@ export function TransactionDetailScreen() {
   const [editDate, setEditDate] = useState('');
   const [editAmountText, setEditAmountText] = useState('');
   const [editCategoryId, setEditCategoryId] = useState<Uuid | null>(null);
+  const [editSplitLegs, setEditSplitLegs] = useState<readonly EditSplitLegDraft[]>([]);
+  const editLegKeySeqRef = useRef(1);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [receiptBusy, setReceiptBusy] = useState(false);
@@ -133,16 +169,53 @@ export function TransactionDetailScreen() {
 
   const tx = stored.aggregate;
   const vm = formatTransactionPresentation(stored, snapshot.accountsById, snapshot.categoriesById);
+  const legSummary = summarizeTransactionLegs(tx.lines);
   const isSingleLine = tx.lines.length === 1;
+  const isSplitCategorized = (tx.type === 'expense' || tx.type === 'income') && tx.lines.length > 1;
   const primaryLine = tx.lines[0]!;
-  const canEditCategory =
-    isSingleLine && (tx.type === 'expense' || tx.type === 'income' || tx.type === 'refund');
+  const primaryCategory = primaryLine.categoryId
+    ? (snapshot.categoriesById.get(primaryLine.categoryId) ?? null)
+    : null;
+  const canEditCategory = tx.type === 'expense' || tx.type === 'income' || tx.type === 'refund';
+  const canEditSplitLegs = isSplitCategorized && legSummary.allSameCurrency;
   const canAttachReceipt = tx.type === 'expense' || tx.type === 'income' || tx.type === 'refund';
   const matchingCategories = snapshot.categories.filter((c) => {
     if (tx.type === 'income') return c.kind === 'income';
     if (tx.type === 'expense' || tx.type === 'refund') return c.kind === 'expense';
     return false;
   });
+
+  // Active accounts in the same currency plus any archived account already referenced by a leg
+  const editSplitAccountChoices = (() => {
+    const seen = new Set<Uuid>();
+    const list = [];
+    for (const accWrap of snapshot.accounts) {
+      if (accWrap.account.currency === primaryLine.currency) {
+        seen.add(accWrap.account.id);
+        list.push(accWrap.account);
+      }
+    }
+    for (const line of tx.lines) {
+      if (!seen.has(line.accountId)) {
+        const archivedOrExisting = snapshot.accountsById.get(line.accountId);
+        if (archivedOrExisting && archivedOrExisting.currency === primaryLine.currency) {
+          seen.add(archivedOrExisting.id);
+          list.push(archivedOrExisting);
+        }
+      }
+    }
+    return list;
+  })();
+
+  const parsedEditLegInputs: readonly SplitTenderLegInput[] = editSplitLegs.map((leg) => ({
+    accountId: leg.accountId,
+    amountMinor: tryParsePositiveMinor(leg.amountText, primaryLine.currency),
+  }));
+  const editSplitTotalMinor = sumSplitLegMinors(parsedEditLegInputs);
+  const editSplitEval =
+    editing && canEditSplitLegs
+      ? evaluateSplitTenderLegs(editSplitTotalMinor, parsedEditLegInputs)
+      : null;
 
   const startEditing = () => {
     setEditDescription(tx.description ?? '');
@@ -155,9 +228,45 @@ export function TransactionDetailScreen() {
         { currencyDisplay: 'none', grouping: 'intl', hideZeroMinor: false },
       );
       setEditAmountText(parts.formatted.replace(/,/g, ''));
+      setEditSplitLegs([]);
+    } else if (canEditSplitLegs) {
+      setEditSplitLegs(
+        tx.lines.map((line) => {
+          const parts = formatMoneyParts(createMoney(absBigInt(line.amountMinor), line.currency), {
+            currencyDisplay: 'none',
+            grouping: 'intl',
+            hideZeroMinor: true,
+          });
+          return {
+            key: `edit-leg-${editLegKeySeqRef.current++}`,
+            accountId: line.accountId,
+            amountText: parts.formatted.replace(/,/g, ''),
+          };
+        }),
+      );
     }
     setFormError(null);
     setEditing(true);
+  };
+
+  const handleAddEditSplitLeg = () => {
+    const used = new Set(editSplitLegs.map((l) => l.accountId));
+    const nextAcc =
+      editSplitAccountChoices.find((a) => !used.has(a.id)) ?? editSplitAccountChoices[0];
+    if (!nextAcc) return;
+    setEditSplitLegs((prev) => [
+      ...prev,
+      {
+        key: `edit-leg-${editLegKeySeqRef.current++}`,
+        accountId: nextAcc.id,
+        amountText: '',
+      },
+    ]);
+  };
+
+  const handleRemoveEditSplitLeg = (key: string) => {
+    if (editSplitLegs.length <= 2) return;
+    setEditSplitLegs((prev) => prev.filter((l) => l.key !== key));
   };
 
   const handleSaveEdit = () => {
@@ -169,6 +278,9 @@ export function TransactionDetailScreen() {
 
     try {
       let nextAmountMinor: bigint | undefined;
+      let nextSplitLegs:
+        readonly { readonly accountId: Uuid; readonly amountMinorPositive: bigint }[] | undefined;
+
       if (isSingleLine) {
         const parsed = parseMoneyInput(editAmountText, primaryLine.currency);
         if (parsed.amountMinor <= 0n) {
@@ -176,6 +288,19 @@ export function TransactionDetailScreen() {
           return;
         }
         nextAmountMinor = parsed.amountMinor;
+      } else if (canEditSplitLegs) {
+        if (!editSplitEval || !editSplitEval.isValid) {
+          if (editSplitEval?.hasDuplicateAccount) {
+            setFormError('Choose a different account for each payment leg.');
+          } else {
+            setFormError('Enter an amount greater than zero for every payment leg.');
+          }
+          return;
+        }
+        nextSplitLegs = editSplitLegs.map((leg, idx) => ({
+          accountId: leg.accountId,
+          amountMinorPositive: parsedEditLegInputs[idx]!.amountMinor!,
+        }));
       }
 
       updateTransaction(tx.id, {
@@ -184,6 +309,7 @@ export function TransactionDetailScreen() {
         localDate: editDate.trim(),
         categoryId: canEditCategory && editCategoryId ? editCategoryId : undefined,
         amountMinorPositive: nextAmountMinor,
+        splitLegs: nextSplitLegs,
       });
       setEditing(false);
     } catch (err) {
@@ -351,6 +477,14 @@ export function TransactionDetailScreen() {
                 {tx.status === 'void' ? 'Voided' : tx.status === 'pending' ? 'Pending' : 'Cleared'}
               </Text>
             </View>
+            {isSplitCategorized && legSummary.isMultiAccount ? (
+              <View style={[styles.badge, styles.splitHeroBadge]}>
+                <Layers color={colors.accent.primary} size={12} strokeWidth={2} />
+                <Text variant="caption" tone="accent">
+                  {legSummary.distinctAccountIds.length} accounts
+                </Text>
+              </View>
+            ) : null}
           </View>
         </View>
 
@@ -377,6 +511,100 @@ export function TransactionDetailScreen() {
                   placeholderTextColor={colors.text.tertiary}
                   style={styles.textInput}
                 />
+              </View>
+            ) : canEditSplitLegs ? (
+              <View style={styles.fieldGroup}>
+                <View style={styles.editSplitHeader}>
+                  <Text variant="caption" tone="secondary">
+                    Payment split ({editSplitLegs.length} accounts)
+                  </Text>
+                  <Text variant="caption" tone="accent">
+                    Total {formatMoney(createMoney(editSplitTotalMinor, primaryLine.currency))}
+                  </Text>
+                </View>
+
+                <View style={styles.editSplitList}>
+                  {editSplitLegs.map((leg, idx) => (
+                    <View key={leg.key} style={styles.editSplitLegBox}>
+                      <View style={styles.editSplitHeader}>
+                        <Text variant="caption" tone="secondary">
+                          Account {idx + 1}
+                        </Text>
+                        {editSplitLegs.length > 2 ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Remove payment leg ${idx + 1}`}
+                            onPress={() => handleRemoveEditSplitLeg(leg.key)}
+                            style={styles.editRemoveBtn}
+                          >
+                            <Trash2 color={colors.semantic.danger} size={12} strokeWidth={2} />
+                          </Pressable>
+                        ) : null}
+                      </View>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.editChipRow}
+                      >
+                        {editSplitAccountChoices.map((acc) => {
+                          const selected = acc.id === leg.accountId;
+                          return (
+                            <Pressable
+                              key={acc.id}
+                              accessibilityRole="button"
+                              onPress={() =>
+                                setEditSplitLegs((prev) =>
+                                  prev.map((item) =>
+                                    item.key === leg.key ? { ...item, accountId: acc.id } : item,
+                                  ),
+                                )
+                              }
+                              style={[styles.chip, selected ? styles.chipActive : undefined]}
+                            >
+                              <Text variant="caption" tone={selected ? 'accent' : 'secondary'}>
+                                {acc.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                      <View style={styles.editLegInputRow}>
+                        <Text variant="subhead" tone="secondary">
+                          {getCurrency(primaryLine.currency).symbol}
+                        </Text>
+                        <TextInput
+                          accessibilityLabel={`Edit payment leg ${idx + 1} amount`}
+                          value={leg.amountText}
+                          onChangeText={(val) =>
+                            setEditSplitLegs((prev) =>
+                              prev.map((item) =>
+                                item.key === leg.key ? { ...item, amountText: val } : item,
+                              ),
+                            )
+                          }
+                          keyboardType="decimal-pad"
+                          placeholder="0"
+                          placeholderTextColor={colors.text.tertiary}
+                          style={styles.editLegAmountInput}
+                        />
+                      </View>
+                    </View>
+                  ))}
+                </View>
+
+                {editSplitLegs.length < editSplitAccountChoices.length ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Add payment leg"
+                    onPress={handleAddEditSplitLeg}
+                    style={styles.editAddLegBtn}
+                  >
+                    <Plus color={colors.accent.primary} size={14} strokeWidth={2} />
+                    <Text variant="caption" tone="accent">
+                      Add account leg
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             ) : null}
 
@@ -470,51 +698,71 @@ export function TransactionDetailScreen() {
                   {formatSectionDateLabel(tx.localDate)} ({tx.localDate})
                 </Text>
               </View>
-              <Divider insetLeft={spacing[4]} />
 
-              {tx.lines.map((line, idx) => {
-                const acc = snapshot.accountsById.get(line.accountId);
-                const cat = line.categoryId ? snapshot.categoriesById.get(line.categoryId) : null;
-                const nativeParts = formatMoneyParts(
-                  createMoney(absBigInt(line.amountMinor), line.currency),
-                );
-                const repParts = formatMoneyParts(
-                  createMoney(absBigInt(line.reportingAmountMinor), line.reportingCurrency),
-                );
-                const legLabel =
-                  line.role === 'transfer_out'
-                    ? 'From account'
-                    : line.role === 'transfer_in'
-                      ? 'To account'
-                      : tx.lines.length > 1
-                        ? `Line ${idx + 1}`
-                        : 'Account';
+              {isSplitCategorized && primaryCategory ? (
+                <>
+                  <Divider insetLeft={spacing[4]} />
+                  <View style={styles.detailRow}>
+                    <Text variant="subhead" tone="secondary">
+                      Category
+                    </Text>
+                    <Text variant="body" style={styles.detailValue}>
+                      {primaryCategory.name}
+                    </Text>
+                  </View>
+                </>
+              ) : null}
 
-                return (
-                  <React.Fragment key={line.id}>
-                    <View style={styles.detailRow}>
-                      <Text variant="subhead" tone="secondary">
-                        {legLabel}
-                      </Text>
-                      <View style={styles.detailValueRight}>
-                        <Text variant="body">{acc?.name ?? 'Account'}</Text>
-                        {cat ? (
-                          <Text variant="caption" tone="secondary">
-                            {cat.name}
+              {!isSplitCategorized ? (
+                <>
+                  <Divider insetLeft={spacing[4]} />
+                  {tx.lines.map((line, idx) => {
+                    const acc = snapshot.accountsById.get(line.accountId);
+                    const cat = line.categoryId
+                      ? snapshot.categoriesById.get(line.categoryId)
+                      : null;
+                    const nativeParts = formatMoneyParts(
+                      createMoney(absBigInt(line.amountMinor), line.currency),
+                    );
+                    const repParts = formatMoneyParts(
+                      createMoney(absBigInt(line.reportingAmountMinor), line.reportingCurrency),
+                    );
+                    const legLabel =
+                      line.role === 'transfer_out'
+                        ? 'From account'
+                        : line.role === 'transfer_in'
+                          ? 'To account'
+                          : tx.lines.length > 1
+                            ? `Line ${idx + 1}`
+                            : 'Account';
+
+                    return (
+                      <React.Fragment key={line.id}>
+                        <View style={styles.detailRow}>
+                          <Text variant="subhead" tone="secondary">
+                            {legLabel}
                           </Text>
-                        ) : null}
-                        {line.currency !== line.reportingCurrency && !privacyHidden ? (
-                          <Text variant="caption" tone="tertiary">
-                            {nativeParts.formatted} at 1 {line.currency} = {line.fxRate}{' '}
-                            {line.reportingCurrency} ({repParts.formatted})
-                          </Text>
-                        ) : null}
-                      </View>
-                    </View>
-                    {idx < tx.lines.length - 1 ? <Divider insetLeft={spacing[4]} /> : null}
-                  </React.Fragment>
-                );
-              })}
+                          <View style={styles.detailValueRight}>
+                            <Text variant="body">{acc?.name ?? 'Account'}</Text>
+                            {cat ? (
+                              <Text variant="caption" tone="secondary">
+                                {cat.name}
+                              </Text>
+                            ) : null}
+                            {line.currency !== line.reportingCurrency && !privacyHidden ? (
+                              <Text variant="caption" tone="tertiary">
+                                {nativeParts.formatted} at 1 {line.currency} = {line.fxRate}{' '}
+                                {line.reportingCurrency} ({repParts.formatted})
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+                        {idx < tx.lines.length - 1 ? <Divider insetLeft={spacing[4]} /> : null}
+                      </React.Fragment>
+                    );
+                  })}
+                </>
+              ) : null}
 
               {tx.notes ? (
                 <>
@@ -530,6 +778,62 @@ export function TransactionDetailScreen() {
                 </>
               ) : null}
             </Surface>
+
+            {/* Payment Split Breakdown (Multi-account Expense / Income) */}
+            {isSplitCategorized ? (
+              <View style={styles.section}>
+                <Text variant="sectionTitle" style={styles.sectionHeading}>
+                  Payment split
+                </Text>
+                <Surface level="surface1" radius="md" style={styles.detailCard}>
+                  {tx.lines.map((line, idx) => {
+                    const acc = snapshot.accountsById.get(line.accountId);
+                    const AccIcon = acc ? resolveAccountIcon(acc.kind) : Layers;
+                    const nativeParts = formatMoneyParts(
+                      createMoney(absBigInt(line.amountMinor), line.currency),
+                    );
+                    const repParts = formatMoneyParts(
+                      createMoney(absBigInt(line.reportingAmountMinor), line.reportingCurrency),
+                    );
+
+                    return (
+                      <React.Fragment key={line.id}>
+                        <View style={styles.splitLegRow}>
+                          <View style={styles.splitLegIconBox}>
+                            <AccIcon color={colors.accent.primary} size={17} strokeWidth={1.75} />
+                          </View>
+                          <View style={styles.splitLegInfo}>
+                            <Text variant="bodyMedium">{acc?.name ?? 'Account'}</Text>
+                            <Text variant="caption" tone="secondary">
+                              {acc ? formatAccountKindLabel(acc.kind) : 'Account'}
+                              {acc?.kind === 'credit_card' && tx.type === 'expense'
+                                ? ' · Adds to balance owed'
+                                : ''}
+                            </Text>
+                            {line.currency !== line.reportingCurrency && !privacyHidden ? (
+                              <Text variant="caption" tone="tertiary">
+                                1 {line.currency} = {line.fxRate} {line.reportingCurrency} (
+                                {repParts.formatted})
+                              </Text>
+                            ) : null}
+                          </View>
+                          <MoneyText
+                            variant="amountRow"
+                            kind={vm.isVoid ? 'neutral' : vm.signKind}
+                            currencyLabel={nativeParts.currencyLabel}
+                            majorFormatted={nativeParts.majorFormatted}
+                            minorFormatted={nativeParts.minorFormatted}
+                            privacyHidden={privacyHidden}
+                            align="right"
+                          />
+                        </View>
+                        {idx < tx.lines.length - 1 ? <Divider insetLeft={64} /> : null}
+                      </React.Fragment>
+                    );
+                  })}
+                </Surface>
+              </View>
+            ) : null}
 
             {/* Offline Receipt Attachment & Viewer */}
             {canAttachReceipt || attachedReceipt ? (
@@ -862,6 +1166,79 @@ const styles = StyleSheet.create({
   },
   voidBadge: {
     backgroundColor: colors.semantic.dangerSubtle,
+  },
+  splitHeroBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.accent.subtle,
+  },
+  splitLegRow: {
+    paddingHorizontal: spacing[4],
+    paddingVertical: spacing[3],
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+  },
+  splitLegIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  splitLegInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  editSplitHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+  },
+  editSplitList: {
+    gap: spacing[2],
+  },
+  editSplitLegBox: {
+    backgroundColor: colors.bg.surface2,
+    borderRadius: radii.sm,
+    padding: spacing[3],
+    gap: spacing[2],
+  },
+  editChipRow: {
+    gap: spacing[2],
+  },
+  editLegInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+    backgroundColor: colors.bg.surface1,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing[3],
+    minHeight: 42,
+  },
+  editLegAmountInput: {
+    flex: 1,
+    ...typography.bodyMedium,
+    color: colors.text.primary,
+    paddingVertical: 6,
+  },
+  editRemoveBtn: {
+    paddingHorizontal: spacing[2],
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.semantic.dangerSubtle,
+  },
+  editAddLegBtn: {
+    minHeight: 38,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing[2],
   },
   errorBanner: {
     borderWidth: StyleSheet.hairlineWidth,

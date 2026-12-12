@@ -380,7 +380,7 @@ function validateTransactionInvariants(
           path,
         );
       }
-      if (line.accountId !== firstAccountId) {
+      if (txType === 'refund' && line.accountId !== firstAccountId) {
         throw new BackupValidationError(
           `Mixed accounts in ${txType} transaction at ${path}.`,
           path,

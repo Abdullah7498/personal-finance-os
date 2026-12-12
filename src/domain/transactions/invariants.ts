@@ -154,7 +154,7 @@ function validateCategorizedType(
       });
     }
 
-    if (firstAccountId !== undefined && line.accountId !== firstAccountId) {
+    if (tx.type === 'refund' && firstAccountId !== undefined && line.accountId !== firstAccountId) {
       errors.push({
         code: 'MIXED_ACCOUNTS',
         path: `${path}.accountId`,

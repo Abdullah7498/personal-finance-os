@@ -34,7 +34,11 @@ import type { Uuid } from '@/core/ids';
 import { absBigInt, createMoney, formatMoneyParts, type Money } from '@/core/money';
 import type { AccountRecord, CategoryRecord, StoredTransaction } from '@/data/repositories';
 import { formatUtcDateToIso, shiftIsoDate } from '@/data/localRuntime';
-import type { AccountKind, TransactionType } from '@/domain/transactions';
+import {
+  summarizeTransactionLegs,
+  type AccountKind,
+  type TransactionType,
+} from '@/domain/transactions';
 import type { MoneySignKind } from '@/ui/primitives';
 import { colors } from '@/ui/tokens';
 
@@ -223,6 +227,8 @@ export function formatSectionDateLabel(isoDate: string, nowMs = Date.now()): str
 export interface FormattedTxPresentation {
   readonly title: string;
   readonly subtitle: string;
+  readonly multiAccountBadge: string | null;
+  readonly splitLegCount: number;
   readonly currencyLabel: string;
   readonly majorFormatted: string;
   readonly minorFormatted: string | undefined;
@@ -269,6 +275,8 @@ export function formatTransactionPresentation(
     return {
       title: tx.description ?? routeLabel,
       subtitle: tx.description ? routeLabel : 'Transfer',
+      multiAccountBadge: null,
+      splitLegCount: 2,
       currencyLabel: outParts.currencyLabel,
       majorFormatted: outParts.majorFormatted,
       minorFormatted: outParts.minorFormatted,
@@ -281,17 +289,24 @@ export function formatTransactionPresentation(
   }
 
   const primaryLine = tx.lines[0]!;
+  const legSummary = summarizeTransactionLegs(tx.lines);
   const account = accountsById.get(primaryLine.accountId);
   const category = primaryLine.categoryId ? categoriesById.get(primaryLine.categoryId) : null;
-  const totalNativeMinor = tx.lines.reduce((acc, l) => acc + l.amountMinor, 0n);
-  const totalReportingMinor = tx.lines.reduce((acc, l) => acc + l.reportingAmountMinor, 0n);
 
-  const parts = formatMoneyParts(createMoney(absBigInt(totalNativeMinor), primaryLine.currency));
+  const displayMinor = legSummary.allSameCurrency
+    ? legSummary.totalNativeMinor
+    : legSummary.totalReportingMinor;
+  const displayCurrency = legSummary.allSameCurrency
+    ? primaryLine.currency
+    : primaryLine.reportingCurrency;
+  const parts = formatMoneyParts(createMoney(absBigInt(displayMinor), displayCurrency));
 
   let secondaryAmountLabel: string | null = null;
-  if (primaryLine.currency !== primaryLine.reportingCurrency) {
+  if (!legSummary.allSameCurrency) {
+    secondaryAmountLabel = `${legSummary.distinctAccountIds.length} currencies`;
+  } else if (primaryLine.currency !== primaryLine.reportingCurrency) {
     const repParts = formatMoneyParts(
-      createMoney(absBigInt(totalReportingMinor), primaryLine.reportingCurrency),
+      createMoney(absBigInt(legSummary.totalReportingMinor), primaryLine.reportingCurrency),
     );
     secondaryAmountLabel = repParts.formatted;
   }
@@ -309,26 +324,35 @@ export function formatTransactionPresentation(
     icon = RotateCcw;
     iconColor = colors.accent.primary;
   } else if (tx.type === 'opening_balance') {
-    signKind = totalNativeMinor >= 0n ? 'neutral' : 'expense';
+    signKind = displayMinor >= 0n ? 'neutral' : 'expense';
     icon = account ? resolveAccountIcon(account.kind) : Wallet;
     iconColor = colors.text.secondary;
   } else {
-    signKind = totalNativeMinor < 0n ? 'expense' : 'income';
+    signKind = displayMinor < 0n ? 'expense' : 'income';
   }
 
   const fallbackTitle =
     category?.name ??
     (tx.type === 'opening_balance' ? 'Opening balance' : formatTransactionTypeLabel(tx.type));
 
+  let multiAccountBadge: string | null = null;
+  if (legSummary.isMultiAccount) {
+    const firstAccName = accountsById.get(legSummary.distinctAccountIds[0]!)?.name ?? 'Account';
+    const extraCount = legSummary.distinctAccountIds.length - 1;
+    multiAccountBadge = `${firstAccName} + ${extraCount} more`;
+  }
+
   const subtitleParts: string[] = [];
   if (tx.description && category) {
     subtitleParts.push(category.name);
   }
-  if (account) {
-    subtitleParts.push(account.name);
-  }
-  if (tx.lines.length > 1) {
-    subtitleParts.push(`${tx.lines.length} splits`);
+  if (!legSummary.isMultiAccount) {
+    if (account) {
+      subtitleParts.push(account.name);
+    }
+    if (tx.lines.length > 1) {
+      subtitleParts.push(`${tx.lines.length} splits`);
+    }
   }
   if (isVoid) {
     subtitleParts.push('Void');
@@ -337,6 +361,8 @@ export function formatTransactionPresentation(
   return {
     title: tx.description ?? fallbackTitle,
     subtitle: subtitleParts.join('  '),
+    multiAccountBadge,
+    splitLegCount: tx.lines.length,
     currencyLabel: parts.currencyLabel,
     majorFormatted: parts.majorFormatted,
     minorFormatted: parts.minorFormatted,

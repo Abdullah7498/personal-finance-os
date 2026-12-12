@@ -1,4 +1,4 @@
-import { Paperclip } from 'lucide-react-native';
+import { Layers, Paperclip } from 'lucide-react-native';
 import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
@@ -30,11 +30,13 @@ export function TransactionRow({
   const vm = formatTransactionPresentation(stored, accountsById, categoriesById);
   const IconComponent = vm.icon;
 
+  const a11ySummary = [vm.title, vm.subtitle, vm.multiAccountBadge].filter(Boolean).join(', ');
+
   return (
     <View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${vm.title}, ${vm.subtitle}`}
+        accessibilityLabel={a11ySummary}
         onPress={onPress ? () => onPress(stored.aggregate.id) : undefined}
         style={({ pressed }) => [styles.row, pressed ? styles.pressed : undefined]}
       >
@@ -51,7 +53,7 @@ export function TransactionRow({
           >
             {vm.title}
           </Text>
-          {vm.subtitle || hasReceipt ? (
+          {vm.subtitle || vm.multiAccountBadge || hasReceipt ? (
             <View style={styles.subtitleRow}>
               {vm.subtitle ? (
                 <Text
@@ -62,6 +64,19 @@ export function TransactionRow({
                 >
                   {vm.subtitle}
                 </Text>
+              ) : null}
+              {vm.multiAccountBadge ? (
+                <View style={styles.splitBadge}>
+                  <Layers color={colors.accent.primary} size={11} strokeWidth={2} />
+                  <Text
+                    variant="caption"
+                    tone="accent"
+                    numberOfLines={1}
+                    style={styles.splitBadgeText}
+                  >
+                    {vm.multiAccountBadge}
+                  </Text>
+                </View>
               ) : null}
               {hasReceipt ? (
                 <Paperclip
@@ -125,9 +140,23 @@ const styles = StyleSheet.create({
   subtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing[1],
+    flexWrap: 'wrap',
+    gap: spacing[2],
   },
   subtitleText: {
+    flexShrink: 1,
+  },
+  splitBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing[2],
+    paddingVertical: 2,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent.subtle,
+    maxWidth: '100%',
+  },
+  splitBadgeText: {
     flexShrink: 1,
   },
   trailing: {

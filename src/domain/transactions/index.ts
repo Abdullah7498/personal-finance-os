@@ -28,6 +28,18 @@ export {
 } from './builders';
 export type { BaseTransactionMeta, CategorizedLineDraft } from './builders';
 export {
+  computeEvenSplitLegAmounts,
+  computeFillRemainingForLeg,
+  evaluateSplitTenderLegs,
+  sumSplitLegMinors,
+  summarizeTransactionLegs,
+} from './splitTender';
+export type {
+  SplitTenderEvaluation,
+  SplitTenderLegInput,
+  TransactionLegsSummary,
+} from './splitTender';
+export {
   deriveAccountBalances,
   deriveCashFlowSummary,
   deriveCreditCardSummary,

@@ -42,6 +42,7 @@ import {
   type DerivedAccountBalance,
   type PeriodAnalytics,
   type TransactionAggregate,
+  type TransactionLine,
   type TransactionType,
 } from '@/domain/transactions';
 import {
@@ -79,6 +80,37 @@ import {
   type UpdateSavingsGoalPatch,
 } from '@/data/repositories';
 import { logger } from '@/lib/logger';
+
+export interface SplitTenderLegParams {
+  readonly accountId: Uuid;
+  readonly amountMinorPositive: bigint;
+  readonly fxRateToReporting?: string;
+  readonly memo?: string | null;
+}
+
+export interface CreateCategorizedTransactionParams {
+  readonly type: 'expense' | 'income' | 'refund';
+  readonly accountId: Uuid;
+  readonly categoryId: Uuid;
+  readonly amountMinorPositive: bigint;
+  readonly localDate: string;
+  readonly description?: string | null;
+  readonly notes?: string | null;
+  readonly source?: 'manual' | 'receipt';
+  readonly fxRateToReporting?: string;
+  /** Optional multi-account split-tender legs (expense or income only, >= 2 distinct accounts). */
+  readonly splitLegs?: readonly SplitTenderLegParams[];
+}
+
+export interface UpdateTransactionDetailsPatch {
+  readonly description?: string | null;
+  readonly notes?: string | null;
+  readonly localDate?: string;
+  readonly categoryId?: Uuid;
+  readonly amountMinorPositive?: bigint;
+  /** Optional replacement split-tender legs for expense/income transactions. */
+  readonly splitLegs?: readonly SplitTenderLegParams[];
+}
 
 export interface AccountWithBalance {
   readonly account: AccountRecord;
@@ -681,39 +713,108 @@ export class LocalFinanceRuntime {
     return this.accountRepo.update(this.ledgerId, accountId, { archivedAt: null });
   }
 
-  createCategorizedTransaction(params: {
-    readonly type: 'expense' | 'income' | 'refund';
-    readonly accountId: Uuid;
-    readonly categoryId: Uuid;
-    readonly amountMinorPositive: bigint;
-    readonly localDate: string;
-    readonly description?: string | null;
-    readonly notes?: string | null;
-    readonly source?: 'manual' | 'receipt';
-    readonly fxRateToReporting?: string;
-  }): StoredTransaction {
+  createCategorizedTransaction(params: CreateCategorizedTransactionParams): StoredTransaction {
     const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+    if (params.amountMinorPositive <= 0n) {
+      throw new RangeError('Amount must be greater than zero.');
+    }
+
+    const resolveAccountFxRate = (
+      accountCurrency: CurrencyCode,
+      manualRate: string | undefined,
+    ): FxRate =>
+      accountCurrency === ledger.reportingCurrency
+        ? createIdentityFxRate(accountCurrency, params.localDate)
+        : createFxRate({
+            base: accountCurrency,
+            quote: ledger.reportingCurrency,
+            rate: manualRate ?? params.fxRateToReporting ?? '1',
+            source: 'manual',
+            date: params.localDate,
+          });
+
+    if (params.splitLegs && params.splitLegs.length > 0) {
+      if (params.type !== 'expense' && params.type !== 'income') {
+        throw new Error('Split-tender payments are only supported for expenses and income.');
+      }
+      if (params.splitLegs.length < 2) {
+        throw new RangeError('Split-tender requires at least two payment accounts.');
+      }
+
+      const seenAccounts = new Set<Uuid>();
+      const resolvedLegs: {
+        readonly account: AccountRecord;
+        readonly amountMinorPositive: bigint;
+        readonly fxRate: FxRate;
+        readonly memo: string | null;
+      }[] = [];
+
+      let sumPositive = 0n;
+      let firstCurrency: CurrencyCode | null = null;
+      let allSameCurrency = true;
+
+      for (const leg of params.splitLegs) {
+        if (leg.amountMinorPositive <= 0n) {
+          throw new RangeError('Each split account leg must have an amount greater than zero.');
+        }
+        if (seenAccounts.has(leg.accountId)) {
+          throw new Error('Choose a different account for each payment leg.');
+        }
+        const legAccount = this.accountRepo.getById(this.ledgerId, leg.accountId);
+        if (!legAccount) {
+          throw new Error('One of the selected split accounts no longer exists.');
+        }
+        seenAccounts.add(leg.accountId);
+        if (firstCurrency === null) {
+          firstCurrency = legAccount.currency;
+        } else if (legAccount.currency !== firstCurrency) {
+          allSameCurrency = false;
+        }
+        sumPositive += leg.amountMinorPositive;
+        resolvedLegs.push({
+          account: legAccount,
+          amountMinorPositive: leg.amountMinorPositive,
+          fxRate: resolveAccountFxRate(legAccount.currency, leg.fxRateToReporting),
+          memo: leg.memo?.trim() ? leg.memo.trim() : null,
+        });
+      }
+
+      if (allSameCurrency && sumPositive !== params.amountMinorPositive) {
+        throw new RangeError('Split payment legs must sum exactly to the transaction total.');
+      }
+
+      const firstLeg = resolvedLegs[0]!;
+      return this.transactionRepo.createCategorized({
+        ledgerId: this.ledgerId,
+        type: params.type,
+        occurredAt: new Date(this.nowMs()).toISOString(),
+        localDate: params.localDate,
+        timezone: ledger.timezone,
+        accountId: firstLeg.account.id,
+        fxRate: firstLeg.fxRate,
+        description: params.description?.trim() ? params.description.trim() : null,
+        notes: params.notes?.trim() ? params.notes.trim() : null,
+        source: params.source ?? 'manual',
+        lines: resolvedLegs.map((leg) => ({
+          accountId: leg.account.id,
+          categoryId: params.categoryId,
+          amountMinor:
+            params.type === 'expense' ? -leg.amountMinorPositive : leg.amountMinorPositive,
+          fxRate: leg.fxRate,
+          memo: leg.memo,
+        })),
+      });
+    }
+
     const account = this.accountRepo.getById(this.ledgerId, params.accountId);
     if (!account) {
       throw new Error('Selected account no longer exists.');
-    }
-    if (params.amountMinorPositive <= 0n) {
-      throw new RangeError('Amount must be greater than zero.');
     }
 
     const signedMinor =
       params.type === 'expense' ? -params.amountMinorPositive : params.amountMinorPositive;
 
-    const fxRate: FxRate =
-      account.currency === ledger.reportingCurrency
-        ? createIdentityFxRate(account.currency, params.localDate)
-        : createFxRate({
-            base: account.currency,
-            quote: ledger.reportingCurrency,
-            rate: params.fxRateToReporting ?? '1',
-            source: 'manual',
-            date: params.localDate,
-          });
+    const fxRate = resolveAccountFxRate(account.currency, params.fxRateToReporting);
 
     return this.transactionRepo.createCategorized({
       ledgerId: this.ledgerId,
@@ -814,14 +915,10 @@ export class LocalFinanceRuntime {
 
   updateTransactionDetails(
     transactionId: Uuid,
-    patch: {
-      readonly description?: string | null;
-      readonly notes?: string | null;
-      readonly localDate?: string;
-      readonly categoryId?: Uuid;
-      readonly amountMinorPositive?: bigint;
-    },
+    patch: UpdateTransactionDetailsPatch,
   ): StoredTransaction {
+    const ledger = this.ledgerRepo.getById(this.ledgerId)!;
+
     return this.transactionRepo.update(
       this.ledgerId,
       transactionId,
@@ -829,7 +926,116 @@ export class LocalFinanceRuntime {
         const nextLocalDate = patch.localDate ?? cur.localDate;
         let nextLines = cur.lines;
 
-        if (
+        if (patch.splitLegs !== undefined) {
+          if (cur.type !== 'expense' && cur.type !== 'income') {
+            throw new Error('Split-tender legs can only be edited on expense or income entries.');
+          }
+          if (patch.splitLegs.length === 0) {
+            throw new RangeError('At least one payment account leg is required.');
+          }
+
+          const nextCategoryId = patch.categoryId ?? cur.lines[0]?.categoryId ?? null;
+          const seenAccounts = new Set<Uuid>();
+          const reusedLineIds = new Set<Uuid>();
+          const rebuiltLines: TransactionLine[] = [];
+
+          for (let index = 0; index < patch.splitLegs.length; index += 1) {
+            const leg = patch.splitLegs[index]!;
+            if (leg.amountMinorPositive <= 0n) {
+              throw new RangeError('Each payment leg must have an amount greater than zero.');
+            }
+            if (seenAccounts.has(leg.accountId)) {
+              throw new Error('Choose a different account for each payment leg.');
+            }
+            seenAccounts.add(leg.accountId);
+
+            const acc = this.accountRepo.getById(this.ledgerId, leg.accountId);
+            if (!acc) {
+              throw new Error('Selected payment account no longer exists.');
+            }
+
+            const matchedExisting = cur.lines.find(
+              (l) => l.accountId === leg.accountId && !reusedLineIds.has(l.id),
+            );
+            const lineId = matchedExisting ? matchedExisting.id : this.ctx.nextUuid();
+            if (matchedExisting) {
+              reusedLineIds.add(matchedExisting.id);
+            }
+
+            const signedAmount =
+              cur.type === 'expense' ? -leg.amountMinorPositive : leg.amountMinorPositive;
+            const reportingCurrency =
+              matchedExisting?.reportingCurrency ??
+              cur.lines[0]?.reportingCurrency ??
+              ledger.reportingCurrency;
+
+            let fxRateStr = '1';
+            let fxRateSource: TransactionLine['fxRateSource'] = 'identity';
+            let fxRateDate = nextLocalDate;
+            let reportingAmountMinor = signedAmount;
+
+            if (acc.currency !== reportingCurrency) {
+              const referenceLine =
+                (matchedExisting && matchedExisting.currency === acc.currency
+                  ? matchedExisting
+                  : null) ?? cur.lines.find((l) => l.currency === acc.currency);
+              const rateObj = leg.fxRateToReporting
+                ? createFxRate({
+                    base: acc.currency,
+                    quote: reportingCurrency,
+                    rate: leg.fxRateToReporting,
+                    source: 'manual',
+                    date: nextLocalDate,
+                  })
+                : referenceLine
+                  ? createFxRate({
+                      base: acc.currency,
+                      quote: reportingCurrency,
+                      rate: referenceLine.fxRate,
+                      source: referenceLine.fxRateSource,
+                      date: referenceLine.fxRateDate,
+                    })
+                  : createFxRate({
+                      base: acc.currency,
+                      quote: reportingCurrency,
+                      rate: '1',
+                      source: 'manual',
+                      date: nextLocalDate,
+                    });
+              fxRateStr = rateObj.rate;
+              fxRateSource = rateObj.source;
+              fxRateDate = rateObj.date;
+              reportingAmountMinor = convertMoney(
+                createMoney(signedAmount, acc.currency),
+                rateObj,
+                'half_even',
+              ).amountMinor;
+            }
+
+            rebuiltLines.push(
+              Object.freeze({
+                id: lineId,
+                position: index,
+                role: patch.splitLegs.length === 1 ? 'primary' : 'split',
+                accountId: acc.id,
+                categoryId: nextCategoryId,
+                amountMinor: signedAmount,
+                currency: acc.currency,
+                reportingCurrency,
+                fxRate: fxRateStr,
+                fxRateSource,
+                fxRateDate,
+                reportingAmountMinor,
+                memo:
+                  leg.memo !== undefined
+                    ? leg.memo?.trim() || null
+                    : (matchedExisting?.memo ?? null),
+              }),
+            );
+          }
+
+          nextLines = Object.freeze(rebuiltLines);
+        } else if (
           cur.lines.length === 1 &&
           (patch.categoryId !== undefined || patch.amountMinorPositive !== undefined)
         ) {
@@ -870,6 +1076,19 @@ export class LocalFinanceRuntime {
               reportingAmountMinor: nextReporting,
             }),
           ]);
+        } else if (
+          cur.lines.length > 1 &&
+          patch.categoryId !== undefined &&
+          (cur.type === 'expense' || cur.type === 'income' || cur.type === 'refund')
+        ) {
+          nextLines = Object.freeze(
+            cur.lines.map((line) =>
+              Object.freeze({
+                ...line,
+                categoryId: patch.categoryId ?? line.categoryId,
+              }),
+            ),
+          );
         }
 
         return Object.freeze({
