@@ -59,6 +59,7 @@ import {
   createRepositoryContext,
   LedgerRepository,
   OutboxRepository,
+  ReceiptRepository,
   SavingsGoalRepository,
   TransactionRepository,
   type AccountRecord,
@@ -66,8 +67,10 @@ import {
   type BudgetPeriodOverrideRecord,
   type BudgetRecord,
   type CategoryRecord,
+  type CreateReceiptInput,
   type GoalContributionRecord,
   type LedgerRecord,
+  type ReceiptRecord,
   type RepositoryContext,
   type SavingsGoalRecord,
   type StoredTransaction,
@@ -131,6 +134,8 @@ export interface LedgerSnapshot {
   readonly budgetOverrides: readonly BudgetPeriodOverrideRecord[];
   readonly savingsGoals: readonly SavingsGoalRecord[];
   readonly goalContributions: readonly GoalContributionRecord[];
+  readonly receipts: readonly ReceiptRecord[];
+  readonly receiptsByTransactionId: ReadonlyMap<Uuid, ReceiptRecord>;
   readonly preferences: LocalDevicePreferences;
   readonly demoDataLoaded: boolean;
   readonly cipherVersion: string | null;
@@ -396,6 +401,7 @@ export class LocalFinanceRuntime {
   readonly transactionRepo: TransactionRepository;
   readonly budgetRepo: BudgetRepository;
   readonly savingsGoalRepo: SavingsGoalRepository;
+  readonly receiptRepo: ReceiptRepository;
   ledgerId: Uuid;
   private readonly nowMs: () => number;
 
@@ -414,6 +420,7 @@ export class LocalFinanceRuntime {
     });
     this.budgetRepo = new BudgetRepository(ctx, this.outboxRepo);
     this.savingsGoalRepo = new SavingsGoalRepository(ctx, this.outboxRepo);
+    this.receiptRepo = new ReceiptRepository(ctx, this.outboxRepo);
 
     const ledger = this.ledgerRepo.bootstrapPersonalLedger();
     this.categoryRepo.seedDefaults(ledger.id);
@@ -556,6 +563,13 @@ export class LocalFinanceRuntime {
       includeArchived: false,
     });
     const goalContributions = this.savingsGoalRepo.listContributionsByLedger(this.ledgerId);
+    const receipts = this.receiptRepo.listByLedger(this.ledgerId, { includeDeleted: false });
+    const receiptsByTransactionId = new Map<Uuid, ReceiptRecord>();
+    for (const r of receipts) {
+      if (r.transactionId && !receiptsByTransactionId.has(r.transactionId)) {
+        receiptsByTransactionId.set(r.transactionId, r);
+      }
+    }
 
     const preferences = this.getPreferences();
 
@@ -586,6 +600,8 @@ export class LocalFinanceRuntime {
       budgetOverrides: Object.freeze(budgetOverrides),
       savingsGoals: Object.freeze(savingsGoals),
       goalContributions: Object.freeze(goalContributions),
+      receipts: Object.freeze(receipts),
+      receiptsByTransactionId,
       preferences,
       demoDataLoaded: demoState?.value === '1',
       cipherVersion: this.db.cipherVersion,
@@ -673,6 +689,7 @@ export class LocalFinanceRuntime {
     readonly localDate: string;
     readonly description?: string | null;
     readonly notes?: string | null;
+    readonly source?: 'manual' | 'receipt';
     readonly fxRateToReporting?: string;
   }): StoredTransaction {
     const ledger = this.ledgerRepo.getById(this.ledgerId)!;
@@ -708,6 +725,7 @@ export class LocalFinanceRuntime {
       fxRate,
       description: params.description?.trim() ? params.description.trim() : null,
       notes: params.notes?.trim() ? params.notes.trim() : null,
+      source: params.source ?? 'manual',
       lines: [
         {
           categoryId: params.categoryId,
@@ -884,6 +902,59 @@ export class LocalFinanceRuntime {
     return this.transactionRepo.softDelete(this.ledgerId, transactionId);
   }
 
+  /**
+   * Attaches a locally saved receipt to a transaction, soft-deleting any previously attached
+   * active receipt for that transaction and returning old local URIs to clean up from disk.
+   */
+  attachReceiptToTransaction(
+    input: Omit<CreateReceiptInput, 'ledgerId'> & { readonly transactionId: Uuid },
+  ): { readonly receipt: ReceiptRecord; readonly replacedLocalUris: readonly string[] } {
+    return this.db.driver.withImmediateTransaction(() => {
+      const tx = this.transactionRepo.getById(this.ledgerId, input.transactionId);
+      if (!tx) {
+        throw new Error('Cannot attach receipt: transaction no longer exists.');
+      }
+      const replacedLocalUris = this.receiptRepo.softDeleteByTransactionId(
+        this.ledgerId,
+        input.transactionId,
+      );
+      const receipt = this.receiptRepo.create({
+        ...input,
+        ledgerId: this.ledgerId,
+      });
+      return { receipt, replacedLocalUris };
+    });
+  }
+
+  /**
+   * Soft-deletes a receipt attachment and returns its former local URI (if any) for disk cleanup.
+   */
+  removeReceipt(receiptId: Uuid): { readonly removedLocalUri: string | null } {
+    return this.db.driver.withImmediateTransaction(() => {
+      const existing = this.receiptRepo.getById(this.ledgerId, receiptId);
+      if (!existing) {
+        return { removedLocalUri: null };
+      }
+      const removedLocalUri = existing.localUri;
+      this.receiptRepo.softDelete(this.ledgerId, receiptId);
+      return { removedLocalUri };
+    });
+  }
+
+  /**
+   * Soft-deletes any active receipts linked to a transaction and returns their former local URIs.
+   */
+  detachReceiptsForTransaction(transactionId: Uuid): readonly string[] {
+    return this.receiptRepo.softDeleteByTransactionId(this.ledgerId, transactionId);
+  }
+
+  listLocalReceiptUris(): readonly string[] {
+    const rows = this.db.driver.getAll<{ local_uri: string }>(
+      'SELECT local_uri FROM receipts WHERE local_uri IS NOT NULL;',
+    );
+    return rows.map((r) => r.local_uri);
+  }
+
   getRevisions(transactionId: Uuid): TransactionRevisionRecord[] {
     return this.transactionRepo.listRevisions(this.ledgerId, transactionId);
   }
@@ -1056,6 +1127,7 @@ export class LocalFinanceRuntime {
       this.db.driver.run('DELETE FROM budget_period_overrides;');
       this.db.driver.run('DELETE FROM budget_items;');
       this.db.driver.run('DELETE FROM budgets;');
+      this.db.driver.run('DELETE FROM receipts;');
       this.db.driver.run('DELETE FROM transaction_tags;');
       this.db.driver.run('DELETE FROM transaction_revisions;');
       this.db.driver.run('DELETE FROM transaction_lines;');

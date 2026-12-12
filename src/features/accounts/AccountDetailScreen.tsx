@@ -702,6 +702,7 @@ export function AccountDetailScreen() {
                       accountsById={snapshot.accountsById}
                       categoriesById={snapshot.categoriesById}
                       privacyHidden={privacyHidden}
+                      hasReceipt={snapshot.receiptsByTransactionId.has(stored.aggregate.id)}
                       showDivider={idx < accountTransactions.length - 1}
                       onPress={(txId) => router.push(`/transaction/${txId}`)}
                     />

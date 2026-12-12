@@ -54,3 +54,10 @@ export type {
   SavingsGoalRecord,
   UpdateSavingsGoalPatch,
 } from './savingsGoalRepository';
+export { ReceiptRepository } from './receiptRepository';
+export type {
+  CreateReceiptInput,
+  ReceiptMime,
+  ReceiptOcrStatus,
+  ReceiptRecord,
+} from './receiptRepository';

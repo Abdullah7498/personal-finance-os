@@ -553,6 +553,40 @@ CREATE INDEX idx_savings_goals_ledger ON savings_goals(ledger_id);
 CREATE INDEX idx_goal_contributions_goal ON goal_contributions(goal_id, contributed_on DESC);
 `;
 
+const RECEIPTS_SQL = `
+CREATE TABLE receipts (
+  id TEXT PRIMARY KEY,
+  ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+  transaction_id TEXT REFERENCES transactions(id) ON DELETE SET NULL,
+  content_hash TEXT NOT NULL CHECK (length(content_hash) = 64),
+  mime TEXT NOT NULL CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp')),
+  byte_size INTEGER NOT NULL CHECK (byte_size > 0 AND byte_size <= 15000000),
+  width INTEGER NOT NULL DEFAULT 0 CHECK (width >= 0),
+  height INTEGER NOT NULL DEFAULT 0 CHECK (height >= 0),
+  captured_at INTEGER NOT NULL,
+  ocr_engine TEXT,
+  ocr_status TEXT NOT NULL DEFAULT 'pending' CHECK (ocr_status IN ('pending', 'done', 'failed', 'skipped')),
+  ocr_text TEXT CHECK (ocr_text IS NULL OR length(ocr_text) <= 20000),
+  parsed TEXT,
+  parse_version INTEGER,
+  storage_path TEXT,
+  local_uri TEXT,
+  local_present INTEGER NOT NULL DEFAULT 1 CHECK (local_present IN (0, 1)),
+  deleted_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  field_clock TEXT NOT NULL DEFAULT '{}',
+  last_mutation_id TEXT,
+  origin_device_id TEXT NOT NULL,
+  extra TEXT
+) STRICT;
+
+CREATE INDEX idx_receipts_ledger ON receipts(ledger_id);
+CREATE INDEX idx_receipts_transaction ON receipts(transaction_id) WHERE transaction_id IS NOT NULL AND deleted_at IS NULL;
+CREATE INDEX idx_receipts_ledger_hash ON receipts(ledger_id, content_hash);
+`;
+
 export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
   {
     version: 1,
@@ -591,6 +625,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
     checksumInput: BUDGETS_AND_SAVINGS_GOALS_SQL,
     up(driver: SqlDriver) {
       driver.exec(BUDGETS_AND_SAVINGS_GOALS_SQL);
+    },
+  },
+  {
+    version: 5,
+    name: '0005_receipts',
+    checksumInput: RECEIPTS_SQL,
+    up(driver: SqlDriver) {
+      driver.exec(RECEIPTS_SQL);
     },
   },
 ];

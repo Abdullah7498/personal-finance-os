@@ -1,7 +1,28 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft, Check, Pencil, RotateCcw, Trash2, X } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Image as ImageIcon,
+  Pencil,
+  ReceiptText,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { Uuid } from '@/core/ids';
@@ -13,6 +34,8 @@ import {
   formatTransactionPresentation,
   formatTransactionTypeLabel,
 } from '@/features/finance/formatters';
+import { ReceiptViewerModal } from '@/features/receipts/ReceiptViewerModal';
+import { formatReceiptFileSize } from '@/features/receipts/receiptWorkflow';
 import { Button, Divider, MoneyText, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
@@ -27,12 +50,21 @@ export function TransactionDetailScreen() {
     unvoidTransaction,
     deleteTransaction,
     getTransactionRevisions,
+    captureAndScanReceipt,
+    attachReceiptToTransaction,
+    removeReceipt,
+    verifyReceiptFileExists,
   } = useFinance();
 
   const txId = typeof params.id === 'string' ? (params.id as Uuid) : null;
   const stored = useMemo(() => {
     if (!snapshot || !txId) return null;
     return snapshot.transactions.find((t) => t.aggregate.id === txId) ?? null;
+  }, [snapshot, txId]);
+
+  const attachedReceipt = useMemo(() => {
+    if (!snapshot || !txId) return null;
+    return snapshot.receiptsByTransactionId.get(txId) ?? null;
   }, [snapshot, txId]);
 
   const revisions = useMemo(() => {
@@ -51,6 +83,25 @@ export function TransactionDetailScreen() {
   const [editAmountText, setEditAmountText] = useState('');
   const [editCategoryId, setEditCategoryId] = useState<Uuid | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const [receiptBusy, setReceiptBusy] = useState(false);
+  const [receiptStatusMessage, setReceiptStatusMessage] = useState<string | null>(null);
+  const [receiptViewerOpen, setReceiptViewerOpen] = useState(false);
+  const [showOcrText, setShowOcrText] = useState(false);
+  const [receiptFileVerified, setReceiptFileVerified] = useState<boolean>(false);
+
+  const receiptUri = attachedReceipt?.localPresent ? attachedReceipt.localUri : null;
+  useEffect(() => {
+    let active = true;
+    void verifyReceiptFileExists(receiptUri).then((exists) => {
+      if (active) {
+        setReceiptFileVerified(exists);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [receiptUri, verifyReceiptFileExists]);
 
   if (!snapshot || !stored) {
     return (
@@ -86,6 +137,7 @@ export function TransactionDetailScreen() {
   const primaryLine = tx.lines[0]!;
   const canEditCategory =
     isSingleLine && (tx.type === 'expense' || tx.type === 'income' || tx.type === 'refund');
+  const canAttachReceipt = tx.type === 'expense' || tx.type === 'income' || tx.type === 'refund';
   const matchingCategories = snapshot.categories.filter((c) => {
     if (tx.type === 'income') return c.kind === 'income';
     if (tx.type === 'expense' || tx.type === 'refund') return c.kind === 'expense';
@@ -139,6 +191,64 @@ export function TransactionDetailScreen() {
     }
   };
 
+  const handleAttachOrReplaceReceipt = async (sourceMode: 'camera' | 'library') => {
+    if (receiptBusy) return;
+    setReceiptBusy(true);
+    setReceiptStatusMessage(null);
+    setFormError(null);
+
+    try {
+      const result = await captureAndScanReceipt(sourceMode, primaryLine.currency);
+      if (result.status === 'cancelled') {
+        return;
+      }
+      if (result.status === 'permission_denied' || result.status === 'error') {
+        setReceiptStatusMessage(result.message);
+        return;
+      }
+
+      await attachReceiptToTransaction(tx.id, result.staged);
+      setReceiptStatusMessage(
+        result.staged.ocrText
+          ? 'Receipt saved privately on device and scanned with offline OCR.'
+          : (result.staged.ocrNotice ?? 'Receipt saved privately on device.'),
+      );
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to attach receipt.');
+    } finally {
+      setReceiptBusy(false);
+    }
+  };
+
+  const handleRemoveReceiptConfirm = () => {
+    if (!attachedReceipt) return;
+    Alert.alert(
+      'Remove receipt?',
+      'This deletes the local receipt photo and removes the attachment from this transaction.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: () => {
+            setReceiptBusy(true);
+            void removeReceipt(attachedReceipt.id)
+              .then(() => {
+                setShowOcrText(false);
+                setReceiptStatusMessage('Receipt removed from device.');
+              })
+              .catch((err) => {
+                setFormError(err instanceof Error ? err.message : 'Unable to remove receipt.');
+              })
+              .finally(() => {
+                setReceiptBusy(false);
+              });
+          },
+        },
+      ],
+    );
+  };
+
   const handleToggleVoid = () => {
     try {
       if (tx.status === 'void') {
@@ -154,7 +264,9 @@ export function TransactionDetailScreen() {
   const handleDeleteConfirm = () => {
     Alert.alert(
       'Delete transaction',
-      'This removes the entry from your balances and activity. Revision history is preserved for audit safety.',
+      attachedReceipt
+        ? 'This removes the entry from your balances and deletes its local receipt photo. Revision history is preserved for audit safety.'
+        : 'This removes the entry from your balances and activity. Revision history is preserved for audit safety.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -419,6 +531,193 @@ export function TransactionDetailScreen() {
               ) : null}
             </Surface>
 
+            {/* Offline Receipt Attachment & Viewer */}
+            {canAttachReceipt || attachedReceipt ? (
+              <View style={styles.section}>
+                <Text variant="sectionTitle" style={styles.sectionHeading}>
+                  Receipt
+                </Text>
+                <Surface level="surface1" radius="md" padding={4} style={styles.receiptCard}>
+                  {attachedReceipt ? (
+                    <View style={styles.receiptAttachedWrap}>
+                      <View style={styles.receiptTopRow}>
+                        {receiptUri && receiptFileVerified ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Open full-screen receipt"
+                            onPress={() => setReceiptViewerOpen(true)}
+                          >
+                            <Image
+                              source={{ uri: receiptUri }}
+                              style={styles.receiptThumb}
+                              resizeMode="cover"
+                            />
+                          </Pressable>
+                        ) : (
+                          <View style={styles.receiptThumbPlaceholder}>
+                            <ReceiptText color={colors.text.tertiary} size={24} strokeWidth={1.5} />
+                          </View>
+                        )}
+
+                        <View style={styles.receiptMetaCol}>
+                          <Text variant="bodyMedium">
+                            {receiptUri && receiptFileVerified
+                              ? 'Local receipt photo'
+                              : 'Receipt metadata preserved'}
+                          </Text>
+                          <Text variant="caption" tone="secondary">
+                            {formatReceiptFileSize(attachedReceipt.byteSize)} ·{' '}
+                            {attachedReceipt.ocrStatus === 'done'
+                              ? 'On-device OCR complete'
+                              : attachedReceipt.ocrStatus === 'skipped'
+                                ? 'Stored locally'
+                                : 'OCR unavailable'}
+                          </Text>
+                          {!receiptFileVerified ? (
+                            <Text variant="caption" tone="tertiary">
+                              Image file stored on original device only.
+                            </Text>
+                          ) : (
+                            <Text variant="caption" tone="accent">
+                              Tap photo to view full screen
+                            </Text>
+                          )}
+                        </View>
+                      </View>
+
+                      {attachedReceipt.ocrText ? (
+                        <View style={styles.ocrBlock}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={
+                              showOcrText ? 'Hide extracted OCR text' : 'Show extracted OCR text'
+                            }
+                            onPress={() => setShowOcrText((prev) => !prev)}
+                            style={styles.ocrToggleRow}
+                          >
+                            <Text variant="caption" tone="secondary">
+                              Extracted OCR text
+                            </Text>
+                            {showOcrText ? (
+                              <ChevronUp color={colors.text.secondary} size={16} />
+                            ) : (
+                              <ChevronDown color={colors.text.secondary} size={16} />
+                            )}
+                          </Pressable>
+                          {showOcrText ? (
+                            <View style={styles.ocrTextBox}>
+                              <Text variant="caption" tone="secondary">
+                                {attachedReceipt.ocrText}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      ) : null}
+
+                      <View style={styles.receiptBtnRow}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Replace receipt from camera"
+                          disabled={receiptBusy}
+                          onPress={() => void handleAttachOrReplaceReceipt('camera')}
+                          style={({ pressed }) => [
+                            styles.receiptPillBtn,
+                            pressed ? styles.receiptPillBtnPressed : undefined,
+                          ]}
+                        >
+                          <Camera color={colors.text.primary} size={14} strokeWidth={1.75} />
+                          <Text variant="caption">Retake</Text>
+                        </Pressable>
+
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Replace receipt from gallery"
+                          disabled={receiptBusy}
+                          onPress={() => void handleAttachOrReplaceReceipt('library')}
+                          style={({ pressed }) => [
+                            styles.receiptPillBtn,
+                            pressed ? styles.receiptPillBtnPressed : undefined,
+                          ]}
+                        >
+                          <ImageIcon color={colors.text.primary} size={14} strokeWidth={1.75} />
+                          <Text variant="caption">Replace</Text>
+                        </Pressable>
+
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Remove receipt"
+                          disabled={receiptBusy}
+                          onPress={handleRemoveReceiptConfirm}
+                          style={({ pressed }) => [
+                            styles.receiptDangerPillBtn,
+                            pressed ? styles.dangerRowBtnPressed : undefined,
+                          ]}
+                        >
+                          <Trash2 color={colors.semantic.danger} size={14} strokeWidth={1.75} />
+                          <Text variant="caption" tone="danger">
+                            Remove
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.receiptEmptyWrap}>
+                      <View style={styles.receiptEmptyMeta}>
+                        <Text variant="bodyMedium">No receipt attached</Text>
+                        <Text variant="caption" tone="secondary">
+                          Attach a photo privately on this device with free offline OCR.
+                        </Text>
+                      </View>
+                      {receiptBusy ? (
+                        <View style={styles.receiptBusyRow}>
+                          <ActivityIndicator size="small" color={colors.accent.primary} />
+                          <Text variant="caption" tone="accent">
+                            Saving & scanning receipt…
+                          </Text>
+                        </View>
+                      ) : (
+                        <View style={styles.receiptBtnRow}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Take receipt photo"
+                            onPress={() => void handleAttachOrReplaceReceipt('camera')}
+                            style={({ pressed }) => [
+                              styles.receiptAccentPillBtn,
+                              pressed ? styles.receiptPillBtnPressed : undefined,
+                            ]}
+                          >
+                            <Camera color={colors.accent.primary} size={15} strokeWidth={1.75} />
+                            <Text variant="caption" tone="accent">
+                              Take photo
+                            </Text>
+                          </Pressable>
+
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Choose receipt photo"
+                            onPress={() => void handleAttachOrReplaceReceipt('library')}
+                            style={({ pressed }) => [
+                              styles.receiptPillBtn,
+                              pressed ? styles.receiptPillBtnPressed : undefined,
+                            ]}
+                          >
+                            <ImageIcon color={colors.text.primary} size={15} strokeWidth={1.75} />
+                            <Text variant="caption">Choose photo</Text>
+                          </Pressable>
+                        </View>
+                      )}
+                    </View>
+                  )}
+
+                  {receiptStatusMessage ? (
+                    <Text variant="caption" tone="accent" style={styles.receiptStatusNote}>
+                      {receiptStatusMessage}
+                    </Text>
+                  ) : null}
+                </Surface>
+              </View>
+            ) : null}
+
             {/* Audit revisions */}
             {revisions.length > 0 ? (
               <View style={styles.section}>
@@ -482,6 +781,18 @@ export function TransactionDetailScreen() {
           </>
         )}
       </ScrollView>
+
+      <ReceiptViewerModal
+        visible={receiptViewerOpen}
+        uri={receiptFileVerified ? receiptUri : null}
+        title={tx.description ?? vm.title}
+        subtitle={
+          attachedReceipt
+            ? `${tx.localDate} · ${formatReceiptFileSize(attachedReceipt.byteSize)}`
+            : null
+        }
+        onClose={() => setReceiptViewerOpen(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -581,6 +892,98 @@ const styles = StyleSheet.create({
   },
   sectionHeading: {
     paddingHorizontal: spacing[1],
+  },
+  receiptCard: {
+    gap: spacing[3],
+  },
+  receiptAttachedWrap: {
+    gap: spacing[3],
+  },
+  receiptTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+  },
+  receiptThumb: {
+    width: 72,
+    height: 92,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface2,
+  },
+  receiptThumbPlaceholder: {
+    width: 72,
+    height: 92,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  receiptMetaCol: {
+    flex: 1,
+    gap: 4,
+  },
+  ocrBlock: {
+    backgroundColor: colors.bg.surface2,
+    borderRadius: radii.sm,
+    padding: spacing[3],
+    gap: spacing[2],
+  },
+  ocrToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  ocrTextBox: {
+    paddingTop: spacing[1],
+  },
+  receiptEmptyWrap: {
+    gap: spacing[3],
+  },
+  receiptEmptyMeta: {
+    gap: 4,
+  },
+  receiptBusyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  receiptBtnRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing[2],
+  },
+  receiptAccentPillBtn: {
+    minHeight: 38,
+    paddingHorizontal: spacing[3],
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent.subtle,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  receiptPillBtn: {
+    minHeight: 38,
+    paddingHorizontal: spacing[3],
+    borderRadius: radii.pill,
+    backgroundColor: colors.bg.surface2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  receiptPillBtnPressed: {
+    backgroundColor: colors.bg.surface3,
+  },
+  receiptDangerPillBtn: {
+    minHeight: 38,
+    paddingHorizontal: spacing[3],
+    borderRadius: radii.pill,
+    backgroundColor: colors.semantic.dangerSubtle,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  receiptStatusNote: {
+    paddingTop: 2,
   },
   revTitleRow: {
     flexDirection: 'row',

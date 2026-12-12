@@ -56,7 +56,17 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       },
     ],
     'expo-secure-store',
+    [
+      'expo-image-picker',
+      {
+        photosPermission:
+          'Personal Finance OS accesses your photos only when you choose a receipt image to attach locally.',
+        cameraPermission:
+          'Personal Finance OS uses the camera only when you capture a receipt photo for offline storage and on-device OCR.',
+      },
+    ],
     './plugins/withAndroidBackupExclusion',
+    './plugins/withAndroidMlKitOcr',
   ],
   experiments: {
     typedRoutes: true,

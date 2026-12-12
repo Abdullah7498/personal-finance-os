@@ -18,7 +18,7 @@ import type { TransactionSource, TransactionStatus, TransactionType } from '@/do
 import { minorUnitsToSqliteInt, sqliteIntToMinorUnits } from '@/data/db/driver';
 import type { LocalFinanceRuntime } from '@/data/localRuntime';
 
-export const LOCAL_BACKUP_SCHEMA_VERSION = 4 as const;
+export const LOCAL_BACKUP_SCHEMA_VERSION = 5 as const;
 const APP_VERSION = '0.1.0';
 const CANONICAL_INT_RE = /^(?:0|-?[1-9]\d*)$/;
 
@@ -171,6 +171,22 @@ interface ExtendedGoalContributionRecord {
   readonly note: string | null;
 }
 
+interface ExtendedReceiptRecord {
+  readonly id: string;
+  readonly transactionId: string | null;
+  readonly contentHash: string;
+  readonly mime: 'image/jpeg' | 'image/png' | 'image/webp';
+  readonly byteSize: number;
+  readonly width: number;
+  readonly height: number;
+  readonly capturedAt: string;
+  readonly ocrEngine: string | null;
+  readonly ocrStatus: 'pending' | 'done' | 'failed' | 'skipped';
+  readonly ocrText: string | null;
+  readonly parsedJson: string | null;
+  readonly parseVersion: number | null;
+}
+
 export interface PfosM6BackupExtension {
   readonly accountMeta: readonly ExtendedAccountMeta[];
   readonly categoryMeta: readonly ExtendedCategoryMeta[];
@@ -179,6 +195,7 @@ export interface PfosM6BackupExtension {
   readonly budgetOverrides: readonly ExtendedBudgetOverrideRecord[];
   readonly savingsGoals: readonly ExtendedGoalRecord[];
   readonly goalContributions: readonly ExtendedGoalContributionRecord[];
+  readonly receipts?: readonly ExtendedReceiptRecord[];
   readonly preferences: {
     readonly privacyHideAmountsDefault: boolean;
   };
@@ -491,6 +508,59 @@ function parsePfosM6Extension(
     }
   }
 
+  const receipts: ExtendedReceiptRecord[] = [];
+  if (Array.isArray(raw.receipts)) {
+    for (let i = 0; i < raw.receipts.length; i += 1) {
+      const r = raw.receipts[i];
+      if (
+        !isPlainObject(r) ||
+        typeof r.id !== 'string' ||
+        typeof r.contentHash !== 'string' ||
+        !/^[a-f0-9]{64}$/i.test(r.contentHash) ||
+        typeof r.capturedAt !== 'string'
+      ) {
+        throw new SnapshotBridgeValidationError(`Invalid receipts[${i}].`, 'extensions.pfosM6');
+      }
+      const mime = r.mime === 'image/png' || r.mime === 'image/webp' ? r.mime : 'image/jpeg';
+      const ocrStatus =
+        r.ocrStatus === 'pending' ||
+        r.ocrStatus === 'done' ||
+        r.ocrStatus === 'failed' ||
+        r.ocrStatus === 'skipped'
+          ? r.ocrStatus
+          : 'skipped';
+      const byteSize =
+        typeof r.byteSize === 'number' &&
+        Number.isInteger(r.byteSize) &&
+        r.byteSize > 0 &&
+        r.byteSize <= 15_000_000
+          ? r.byteSize
+          : 1;
+      receipts.push({
+        id: r.id,
+        transactionId: typeof r.transactionId === 'string' ? r.transactionId : null,
+        contentHash: r.contentHash.toLowerCase(),
+        mime,
+        byteSize,
+        width:
+          typeof r.width === 'number' && Number.isInteger(r.width) && r.width >= 0 ? r.width : 0,
+        height:
+          typeof r.height === 'number' && Number.isInteger(r.height) && r.height >= 0
+            ? r.height
+            : 0,
+        capturedAt: r.capturedAt,
+        ocrEngine: typeof r.ocrEngine === 'string' ? r.ocrEngine : null,
+        ocrStatus,
+        ocrText: typeof r.ocrText === 'string' ? r.ocrText.slice(0, 20_000) : null,
+        parsedJson: typeof r.parsedJson === 'string' ? r.parsedJson : null,
+        parseVersion:
+          typeof r.parseVersion === 'number' && Number.isInteger(r.parseVersion)
+            ? r.parseVersion
+            : null,
+      });
+    }
+  }
+
   const prefs = isPlainObject(raw.preferences) ? raw.preferences : {};
 
   return {
@@ -501,6 +571,7 @@ function parsePfosM6Extension(
     budgetOverrides,
     savingsGoals,
     goalContributions,
+    receipts,
     preferences: {
       privacyHideAmountsDefault: prefs.privacyHideAmountsDefault === true,
     },
@@ -537,6 +608,7 @@ export function exportRuntimeToBackupSnapshot(runtime: LocalFinanceRuntime): Sql
     includeArchived: true,
   });
   const goalContributions = runtime.savingsGoalRepo.listContributionsByLedger(runtime.ledgerId);
+  const allReceipts = runtime.receiptRepo.listByLedger(runtime.ledgerId, { includeDeleted: false });
   const prefs = runtime.getPreferences();
 
   const accounts: SqliteBackupSnapshot['accounts'] = allAccounts.map((acc) => ({
@@ -674,6 +746,21 @@ export function exportRuntimeToBackupSnapshot(runtime: LocalFinanceRuntime): Sql
       transactionId: c.transactionId,
       note: c.note,
     })),
+    receipts: allReceipts.map((r) => ({
+      id: r.id,
+      transactionId: r.transactionId,
+      contentHash: r.contentHash,
+      mime: r.mime,
+      byteSize: r.byteSize,
+      width: r.width,
+      height: r.height,
+      capturedAt: new Date(r.capturedAt).toISOString(),
+      ocrEngine: r.ocrEngine,
+      ocrStatus: r.ocrStatus,
+      ocrText: r.ocrText,
+      parsedJson: r.parsedJson,
+      parseVersion: r.parseVersion,
+    })),
     preferences: {
       privacyHideAmountsDefault: prefs.privacyHideAmountsDefault,
     },
@@ -742,6 +829,7 @@ export function restoreRuntimeFromBackupSnapshot(
     driver.run('DELETE FROM budget_period_overrides;');
     driver.run('DELETE FROM budget_items;');
     driver.run('DELETE FROM budgets;');
+    driver.run('DELETE FROM receipts;');
     driver.run('DELETE FROM transaction_tags;');
     driver.run('DELETE FROM transaction_revisions;');
     driver.run('DELETE FROM transaction_lines;');
@@ -1036,6 +1124,37 @@ export function restoreRuntimeFromBackupSnapshot(
             c.contributedOn,
             c.transactionId,
             c.note,
+            now,
+            now,
+            deviceId,
+          ],
+        );
+      }
+
+      for (const r of ext.receipts ?? []) {
+        const capturedAtMs = parseOptionalIsoMs(r.capturedAt) ?? now;
+        driver.run(
+          `INSERT INTO receipts (
+             id, ledger_id, transaction_id, content_hash, mime, byte_size, width, height,
+             captured_at, ocr_engine, ocr_status, ocr_text, parsed, parse_version,
+             storage_path, local_uri, local_present, deleted_at,
+             created_at, updated_at, version, field_clock, origin_device_id
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL, ?, ?, 0, '{}', ?);`,
+          [
+            r.id,
+            snapshot.ledger.id,
+            r.transactionId,
+            r.contentHash,
+            r.mime,
+            r.byteSize,
+            r.width,
+            r.height,
+            capturedAtMs,
+            r.ocrEngine,
+            r.ocrStatus,
+            r.ocrText,
+            r.parsedJson,
+            r.parseVersion,
             now,
             now,
             deviceId,

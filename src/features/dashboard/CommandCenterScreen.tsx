@@ -7,6 +7,7 @@ import {
   EyeOff,
   Lock,
   Plus,
+  ScanLine,
   Settings,
   Sparkles,
 } from 'lucide-react-native';
@@ -203,6 +204,30 @@ export function CommandCenterScreen() {
             <Text variant="bodyMedium">Transfer</Text>
           </Pressable>
         </View>
+
+        {/* Direct Scan Receipt -> Draft -> Approve & Save entry point */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Scan receipt"
+          onPress={() => router.push(hasAccounts ? '/receipt/scan' : '/account/new')}
+          style={({ pressed }) => [
+            styles.scanReceiptBar,
+            pressed ? styles.secondaryPillPressed : undefined,
+          ]}
+        >
+          <View style={styles.scanIconWrap}>
+            <ScanLine color={colors.accent.primary} size={17} strokeWidth={2} />
+          </View>
+          <View style={styles.scanCopyCol}>
+            <Text variant="bodyMedium">Scan receipt</Text>
+            <Text variant="caption" tone="secondary">
+              Offline OCR draft · Approve before saving
+            </Text>
+          </View>
+          <Text variant="caption" tone="accent">
+            Scan
+          </Text>
+        </Pressable>
 
         {/* Accounts rail or genuine empty state */}
         <View style={styles.section}>
@@ -473,6 +498,7 @@ export function CommandCenterScreen() {
                   accountsById={snapshot.accountsById}
                   categoriesById={snapshot.categoriesById}
                   privacyHidden={privacyHidden}
+                  hasReceipt={snapshot.receiptsByTransactionId.has(stored.aggregate.id)}
                   showDivider={idx < recentTransactions.length - 1}
                   onPress={(txId) => router.push(`/transaction/${txId}`)}
                 />
@@ -613,6 +639,28 @@ const styles = StyleSheet.create({
   },
   secondaryPillPressed: {
     backgroundColor: colors.bg.surface3,
+  },
+  scanReceiptBar: {
+    minHeight: 56,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface1,
+    paddingHorizontal: spacing[4],
+    paddingVertical: spacing[3],
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+  },
+  scanIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.sm,
+    backgroundColor: colors.accent.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scanCopyCol: {
+    flex: 1,
+    gap: 2,
   },
   section: {
     gap: spacing[3],

@@ -530,6 +530,7 @@ export function TransactionsScreen() {
                 accountsById={snapshot.accountsById}
                 categoriesById={snapshot.categoriesById}
                 privacyHidden={privacyHidden}
+                hasReceipt={snapshot.receiptsByTransactionId.has(item.aggregate.id)}
                 showDivider={!isLast}
                 onPress={(txId) => router.push(`/transaction/${txId}`)}
               />

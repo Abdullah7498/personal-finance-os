@@ -1,16 +1,40 @@
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Delete, X } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import {
+  Camera,
+  Check,
+  Delete,
+  Image as ImageIcon,
+  ReceiptText,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react-native';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { getCurrency, parseFxRateString } from '@/core/currency';
 import type { Uuid } from '@/core/ids';
-import { parseMoneyInput } from '@/core/money';
+import { createMoney, formatMoney, parseMoneyInput } from '@/core/money';
 import { isValidIsoLocalDate } from '@/core/time';
 import { formatUtcDateToIso, shiftIsoDate } from '@/data/localRuntime';
 import { useFinance } from '@/features/finance/FinanceProvider';
+import { ReceiptViewerModal } from '@/features/receipts/ReceiptViewerModal';
+import {
+  formatReceiptFileSize,
+  hasAnyReceiptSuggestion,
+  type StagedReceipt,
+} from '@/features/receipts/receiptWorkflow';
 import { Button, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
@@ -54,7 +78,14 @@ function appendKeypadChar(current: string, key: string, maxFractionDigits: numbe
 export function AddTransactionScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ type?: string; accountId?: string }>();
-  const { snapshot, createCategorizedTransaction, createTransfer } = useFinance();
+  const {
+    snapshot,
+    createCategorizedTransaction,
+    createTransfer,
+    captureAndScanReceipt,
+    discardStagedReceipt,
+    attachReceiptToTransaction,
+  } = useFinance();
 
   const initialMode: EntryMode =
     params.type === 'income' || params.type === 'transfer' ? params.type : 'expense';
@@ -76,6 +107,19 @@ export function AddTransactionScreen() {
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // Track whether the user manually edited fields so OCR suggestions NEVER silently overwrite user edits
+  const [amountEditedByUser, setAmountEditedByUser] = useState(false);
+  const [descriptionEditedByUser, setDescriptionEditedByUser] = useState(false);
+  const [dateEditedByUser, setDateEditedByUser] = useState(false);
+
+  // Offline receipt staging + on-device OCR suggestion state
+  const [stagedReceipt, setStagedReceipt] = useState<StagedReceipt | null>(null);
+  const [scanningReceipt, setScanningReceipt] = useState(false);
+  const [receiptBanner, setReceiptBanner] = useState<string | null>(null);
+  const [viewerVisible, setViewerVisible] = useState(false);
+  const stagedUriRef = useRef<string | null>(null);
 
   const accounts = useMemo(() => snapshot?.accounts.map((a) => a.account) ?? [], [snapshot]);
   const filteredCategories = useMemo(() => {
@@ -142,13 +186,218 @@ export function AddTransactionScreen() {
       fromAccount.currency !== reportingCurrency &&
       toAccount.currency !== reportingCurrency);
 
+  const handleClose = () => {
+    const uriToDiscard = stagedUriRef.current;
+    if (uriToDiscard) {
+      stagedUriRef.current = null;
+      void discardStagedReceipt(uriToDiscard);
+    }
+    router.back();
+  };
+
   const handleKeypadPress = (key: string) => {
     void Haptics.selectionAsync();
     setErrorMessage(null);
+    setAmountEditedByUser(true);
     setAmountInput((prev) => appendKeypadChar(prev, key, fromCurrencyDef.minorUnit));
   };
 
-  const handleSave = () => {
+  const handleCaptureOrPickReceipt = async (sourceMode: 'camera' | 'library') => {
+    if (scanningReceipt) return;
+    setScanningReceipt(true);
+    setReceiptBanner(null);
+    setErrorMessage(null);
+
+    try {
+      const result = await captureAndScanReceipt(sourceMode, fromAccount.currency);
+      if (result.status === 'cancelled') {
+        return;
+      }
+      if (result.status === 'permission_denied' || result.status === 'error') {
+        setReceiptBanner(result.message);
+        return;
+      }
+
+      // Clean up any previously staged unattached receipt image
+      const previousUri = stagedUriRef.current;
+      if (previousUri && previousUri !== result.staged.localUri) {
+        void discardStagedReceipt(previousUri);
+      }
+      stagedUriRef.current = result.staged.localUri;
+      setStagedReceipt(result.staged);
+
+      if (result.staged.ocrNotice) {
+        setReceiptBanner(result.staged.ocrNotice);
+      } else if (hasAnyReceiptSuggestion(result.staged.parsed)) {
+        setReceiptBanner('OCR suggestions ready — review and apply below before saving.');
+      }
+      void Haptics.selectionAsync();
+    } finally {
+      setScanningReceipt(false);
+    }
+  };
+
+  const handleRemoveStagedReceipt = () => {
+    const uriToDiscard = stagedUriRef.current;
+    stagedUriRef.current = null;
+    setStagedReceipt(null);
+    setReceiptBanner(null);
+    if (uriToDiscard) {
+      void discardStagedReceipt(uriToDiscard);
+    }
+  };
+
+  const applyFieldSuggestion = (field: 'amount' | 'merchant' | 'date') => {
+    const parsed = stagedReceipt?.parsed;
+    if (!parsed) return;
+
+    if (field === 'amount' && parsed.totalInputText) {
+      const nextVal = parsed.totalInputText;
+      if (amountEditedByUser && amountInput.trim().length > 0 && amountInput.trim() !== nextVal) {
+        Alert.alert(
+          'Replace entered amount?',
+          `Replace your current amount (${amountInput}) with the receipt total (${nextVal})?`,
+          [
+            { text: 'Keep mine', style: 'cancel' },
+            {
+              text: 'Replace',
+              onPress: () => {
+                setAmountInput(nextVal);
+                setAmountEditedByUser(false);
+              },
+            },
+          ],
+        );
+        return;
+      }
+      setAmountInput(nextVal);
+      setAmountEditedByUser(false);
+    }
+
+    if (field === 'merchant' && parsed.merchant) {
+      const nextMerchant = parsed.merchant;
+      if (
+        descriptionEditedByUser &&
+        description.trim().length > 0 &&
+        description.trim() !== nextMerchant
+      ) {
+        Alert.alert(
+          'Replace description?',
+          `Replace "${description.trim()}" with "${nextMerchant}" from the receipt?`,
+          [
+            { text: 'Keep mine', style: 'cancel' },
+            {
+              text: 'Replace',
+              onPress: () => {
+                setDescription(nextMerchant);
+                setDescriptionEditedByUser(false);
+              },
+            },
+          ],
+        );
+        return;
+      }
+      setDescription(nextMerchant);
+      setDescriptionEditedByUser(false);
+    }
+
+    if (field === 'date' && parsed.date) {
+      const nextDate = parsed.date;
+      if (dateEditedByUser && localDate.trim() !== nextDate) {
+        Alert.alert('Replace date?', `Replace ${localDate} with receipt date ${nextDate}?`, [
+          { text: 'Keep mine', style: 'cancel' },
+          {
+            text: 'Replace',
+            onPress: () => {
+              setLocalDate(nextDate);
+              setDateEditedByUser(false);
+            },
+          },
+        ]);
+        return;
+      }
+      setLocalDate(nextDate);
+      setDateEditedByUser(false);
+    }
+  };
+
+  const handleApplyAllSuggestions = () => {
+    const parsed = stagedReceipt?.parsed;
+    if (!parsed) return;
+
+    const conflicts: string[] = [];
+    if (
+      parsed.totalInputText &&
+      amountEditedByUser &&
+      amountInput.trim().length > 0 &&
+      amountInput.trim() !== parsed.totalInputText
+    ) {
+      conflicts.push('amount');
+    }
+    if (
+      parsed.merchant &&
+      descriptionEditedByUser &&
+      description.trim().length > 0 &&
+      description.trim() !== parsed.merchant
+    ) {
+      conflicts.push('description');
+    }
+    if (parsed.date && dateEditedByUser && localDate.trim() !== parsed.date) {
+      conflicts.push('date');
+    }
+
+    const applyUntouchedOnly = () => {
+      if (parsed.totalInputText && (!amountEditedByUser || amountInput.trim().length === 0)) {
+        setAmountInput(parsed.totalInputText);
+        setAmountEditedByUser(false);
+      }
+      if (parsed.merchant && (!descriptionEditedByUser || description.trim().length === 0)) {
+        setDescription(parsed.merchant);
+        setDescriptionEditedByUser(false);
+      }
+      if (parsed.date && !dateEditedByUser) {
+        setLocalDate(parsed.date);
+        setDateEditedByUser(false);
+      }
+      setReceiptBanner('Suggested fields applied — review before saving.');
+      void Haptics.selectionAsync();
+    };
+
+    const applyAllIncludingOverwrite = () => {
+      if (parsed.totalInputText) {
+        setAmountInput(parsed.totalInputText);
+        setAmountEditedByUser(false);
+      }
+      if (parsed.merchant) {
+        setDescription(parsed.merchant);
+        setDescriptionEditedByUser(false);
+      }
+      if (parsed.date) {
+        setLocalDate(parsed.date);
+        setDateEditedByUser(false);
+      }
+      setReceiptBanner('All receipt suggestions applied — review before saving.');
+      void Haptics.selectionAsync();
+    };
+
+    if (conflicts.length > 0) {
+      Alert.alert(
+        'Overwrite edited fields?',
+        `You already edited ${conflicts.join(', ')}. Choose whether to keep your edits or replace them with the receipt suggestions.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Fill empty only', onPress: applyUntouchedOnly },
+          { text: 'Replace all', style: 'destructive', onPress: applyAllIncludingOverwrite },
+        ],
+      );
+      return;
+    }
+
+    applyUntouchedOnly();
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
     setErrorMessage(null);
     if (!isValidIsoLocalDate(localDate.trim())) {
       setErrorMessage('Enter a valid date in YYYY-MM-DD format.');
@@ -178,6 +427,7 @@ export function AddTransactionScreen() {
       }
     }
 
+    setSaving(true);
     try {
       if (mode === 'transfer') {
         if (!toAccount || toAccount.id === fromAccount.id) {
@@ -203,12 +453,17 @@ export function AddTransactionScreen() {
           notes,
           outFxRateToReporting: needsManualFx ? fxRateInput.trim() : undefined,
         });
+        if (stagedUriRef.current) {
+          const orphanUri = stagedUriRef.current;
+          stagedUriRef.current = null;
+          void discardStagedReceipt(orphanUri);
+        }
       } else {
         if (!effectiveCategoryId) {
           setErrorMessage('Select a category.');
           return;
         }
-        createCategorizedTransaction({
+        const created = createCategorizedTransaction({
           type: mode,
           accountId: fromAccount.id,
           categoryId: effectiveCategoryId,
@@ -216,18 +471,32 @@ export function AddTransactionScreen() {
           localDate: localDate.trim(),
           description,
           notes,
+          source: stagedReceipt ? 'receipt' : 'manual',
           fxRateToReporting: needsManualFx ? fxRateInput.trim() : undefined,
         });
+        if (stagedReceipt) {
+          await attachReceiptToTransaction(created.aggregate.id, stagedReceipt);
+          stagedUriRef.current = null;
+        }
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       router.back();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to save entry.');
+    } finally {
+      setSaving(false);
     }
   };
 
   const ctaLabel =
     mode === 'expense' ? 'Save expense' : mode === 'income' ? 'Save income' : 'Save transfer';
+
+  const parsedSuggestion = stagedReceipt?.parsed ?? null;
+  const suggestionHasData = hasAnyReceiptSuggestion(parsedSuggestion);
+  const suggestedTotalFormatted =
+    parsedSuggestion?.totalMinor !== null && parsedSuggestion?.totalMinor !== undefined
+      ? formatMoney(createMoney(parsedSuggestion.totalMinor, parsedSuggestion.currency))
+      : null;
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
@@ -258,7 +527,7 @@ export function AddTransactionScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close"
-          onPress={() => router.back()}
+          onPress={handleClose}
           style={({ pressed }) => [styles.closeBtn, pressed ? styles.closeBtnPressed : undefined]}
         >
           <X color={colors.text.primary} size={20} strokeWidth={1.75} />
@@ -288,6 +557,221 @@ export function AddTransactionScreen() {
             <Text variant="subhead" tone="danger">
               {errorMessage}
             </Text>
+          </Surface>
+        ) : null}
+
+        {/* Offline Receipt Capture & On-Device OCR Auto-Fill (Expense / Income) */}
+        {mode !== 'transfer' ? (
+          <Surface level="surface1" radius="md" padding={3} style={styles.receiptCard}>
+            {!stagedReceipt ? (
+              <View style={styles.receiptEmptyRow}>
+                <View style={styles.receiptMetaCol}>
+                  <View style={styles.receiptHeaderRow}>
+                    <ReceiptText color={colors.accent.primary} size={16} strokeWidth={1.75} />
+                    <Text variant="bodyMedium">Receipt & offline OCR</Text>
+                  </View>
+                  <Text variant="caption" tone="tertiary">
+                    Stored privately on device · On-device text scan
+                  </Text>
+                </View>
+
+                {scanningReceipt ? (
+                  <View style={styles.scanningBadge}>
+                    <ActivityIndicator size="small" color={colors.accent.primary} />
+                    <Text variant="caption" tone="accent">
+                      Scanning…
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={styles.receiptActionsRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Take receipt photo"
+                      onPress={() => void handleCaptureOrPickReceipt('camera')}
+                      style={({ pressed }) => [
+                        styles.receiptActionPill,
+                        pressed ? styles.receiptActionPillPressed : undefined,
+                      ]}
+                    >
+                      <Camera color={colors.accent.primary} size={14} strokeWidth={2} />
+                      <Text variant="caption" tone="accent">
+                        Camera
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Choose receipt photo"
+                      onPress={() => void handleCaptureOrPickReceipt('library')}
+                      style={({ pressed }) => [
+                        styles.receiptActionPill,
+                        pressed ? styles.receiptActionPillPressed : undefined,
+                      ]}
+                    >
+                      <ImageIcon color={colors.text.primary} size={14} strokeWidth={2} />
+                      <Text variant="caption" tone="primary">
+                        Gallery
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            ) : (
+              <View style={styles.stagedWrap}>
+                <View style={styles.stagedTopRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Preview attached receipt"
+                    onPress={() => setViewerVisible(true)}
+                  >
+                    <Image
+                      source={{ uri: stagedReceipt.localUri }}
+                      style={styles.stagedThumb}
+                      resizeMode="cover"
+                    />
+                  </Pressable>
+
+                  <View style={styles.stagedInfoCol}>
+                    <Text variant="bodyMedium">Receipt attached</Text>
+                    <Text variant="caption" tone="secondary">
+                      {formatReceiptFileSize(stagedReceipt.byteSize)} ·{' '}
+                      {stagedReceipt.ocrStatus === 'done'
+                        ? 'Scanned on device'
+                        : stagedReceipt.ocrStatus === 'skipped'
+                          ? 'Manual entry'
+                          : 'Scan unavailable'}
+                    </Text>
+                    <View style={styles.stagedBtnRow}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Replace receipt photo"
+                        onPress={() => void handleCaptureOrPickReceipt('library')}
+                        style={styles.inlineChipBtn}
+                      >
+                        <Text variant="caption" tone="secondary">
+                          Replace
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Remove staged receipt"
+                        onPress={handleRemoveStagedReceipt}
+                        style={styles.inlineDangerChipBtn}
+                      >
+                        <Trash2 color={colors.semantic.danger} size={12} strokeWidth={2} />
+                        <Text variant="caption" tone="danger">
+                          Remove
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+
+                {suggestionHasData && parsedSuggestion ? (
+                  <View style={styles.suggestionBox}>
+                    <View style={styles.suggestionHeader}>
+                      <View style={styles.suggestionTitleRow}>
+                        <Sparkles color={colors.accent.primary} size={14} strokeWidth={2} />
+                        <Text variant="caption" tone="accent">
+                          Detected from receipt
+                        </Text>
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Apply suggested fields"
+                        onPress={handleApplyAllSuggestions}
+                        style={({ pressed }) => [
+                          styles.applyAllBtn,
+                          pressed ? styles.applyAllBtnPressed : undefined,
+                        ]}
+                      >
+                        <Check color={colors.bg.canvas} size={12} strokeWidth={2.5} />
+                        <Text variant="caption" style={styles.applyAllText}>
+                          Apply all
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.suggestionChipsRow}>
+                      {suggestedTotalFormatted && parsedSuggestion.totalInputText ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Use suggested amount ${suggestedTotalFormatted}`}
+                          onPress={() => applyFieldSuggestion('amount')}
+                          style={[
+                            styles.suggestionChip,
+                            amountInput === parsedSuggestion.totalInputText
+                              ? styles.suggestionChipApplied
+                              : undefined,
+                          ]}
+                        >
+                          <Text
+                            variant="caption"
+                            tone={
+                              amountInput === parsedSuggestion.totalInputText ? 'accent' : 'primary'
+                            }
+                          >
+                            Total: {suggestedTotalFormatted}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+
+                      {parsedSuggestion.merchant ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Use suggested merchant ${parsedSuggestion.merchant}`}
+                          onPress={() => applyFieldSuggestion('merchant')}
+                          style={[
+                            styles.suggestionChip,
+                            description.trim() === parsedSuggestion.merchant
+                              ? styles.suggestionChipApplied
+                              : undefined,
+                          ]}
+                        >
+                          <Text
+                            variant="caption"
+                            tone={
+                              description.trim() === parsedSuggestion.merchant
+                                ? 'accent'
+                                : 'primary'
+                            }
+                            numberOfLines={1}
+                          >
+                            {parsedSuggestion.merchant}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+
+                      {parsedSuggestion.date ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Use suggested date ${parsedSuggestion.date}`}
+                          onPress={() => applyFieldSuggestion('date')}
+                          style={[
+                            styles.suggestionChip,
+                            localDate.trim() === parsedSuggestion.date
+                              ? styles.suggestionChipApplied
+                              : undefined,
+                          ]}
+                        >
+                          <Text
+                            variant="caption"
+                            tone={localDate.trim() === parsedSuggestion.date ? 'accent' : 'primary'}
+                          >
+                            {parsedSuggestion.date}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            )}
+
+            {receiptBanner ? (
+              <Text variant="caption" tone="secondary" style={styles.receiptBannerText}>
+                {receiptBanner}
+              </Text>
+            ) : null}
           </Surface>
         ) : null}
 
@@ -422,7 +906,10 @@ export function AddTransactionScreen() {
         <View style={styles.metaRow}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => setLocalDate(todayIso)}
+            onPress={() => {
+              setLocalDate(todayIso);
+              setDateEditedByUser(true);
+            }}
             style={[styles.chip, localDate === todayIso ? styles.chipActive : undefined]}
           >
             <Text variant="caption" tone={localDate === todayIso ? 'accent' : 'secondary'}>
@@ -431,7 +918,10 @@ export function AddTransactionScreen() {
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            onPress={() => setLocalDate(yesterdayIso)}
+            onPress={() => {
+              setLocalDate(yesterdayIso);
+              setDateEditedByUser(true);
+            }}
             style={[styles.chip, localDate === yesterdayIso ? styles.chipActive : undefined]}
           >
             <Text variant="caption" tone={localDate === yesterdayIso ? 'accent' : 'secondary'}>
@@ -440,7 +930,10 @@ export function AddTransactionScreen() {
           </Pressable>
           <TextInput
             value={localDate}
-            onChangeText={setLocalDate}
+            onChangeText={(val) => {
+              setLocalDate(val);
+              setDateEditedByUser(true);
+            }}
             placeholder="YYYY-MM-DD"
             placeholderTextColor={colors.text.tertiary}
             style={styles.dateInput}
@@ -449,7 +942,10 @@ export function AddTransactionScreen() {
 
         <TextInput
           value={description}
-          onChangeText={setDescription}
+          onChangeText={(val) => {
+            setDescription(val);
+            setDescriptionEditedByUser(val.trim().length > 0);
+          }}
           placeholder="Description or merchant (optional)"
           placeholderTextColor={colors.text.tertiary}
           style={styles.textInput}
@@ -492,13 +988,21 @@ export function AddTransactionScreen() {
         </View>
 
         <Button
-          label={ctaLabel}
+          label={saving ? 'Saving…' : ctaLabel}
           variant="primary"
-          onPress={handleSave}
-          disabled={mode === 'transfer' && accounts.length < 2}
+          onPress={() => void handleSave()}
+          disabled={saving || (mode === 'transfer' && accounts.length < 2)}
           fullWidth
         />
       </View>
+
+      <ReceiptViewerModal
+        visible={viewerVisible}
+        uri={stagedReceipt?.localUri ?? null}
+        title="Attached receipt"
+        subtitle={stagedReceipt ? formatReceiptFileSize(stagedReceipt.byteSize) : null}
+        onClose={() => setViewerVisible(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -559,7 +1063,7 @@ const styles = StyleSheet.create({
   },
   amountDisplayWrap: {
     alignItems: 'center',
-    paddingVertical: spacing[3],
+    paddingVertical: spacing[2],
     gap: spacing[1],
   },
   amountText: {
@@ -568,6 +1072,146 @@ const styles = StyleSheet.create({
   errorBanner: {
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.semantic.danger,
+  },
+  receiptCard: {
+    gap: spacing[2],
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.hairline,
+  },
+  receiptEmptyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+    flexWrap: 'wrap',
+  },
+  receiptMetaCol: {
+    flex: 1,
+    minWidth: 140,
+    gap: 2,
+  },
+  receiptHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  receiptActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  receiptActionPill: {
+    minHeight: 34,
+    paddingHorizontal: spacing[3],
+    borderRadius: radii.pill,
+    backgroundColor: colors.bg.surface2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[1],
+  },
+  receiptActionPillPressed: {
+    backgroundColor: colors.bg.surface3,
+  },
+  scanningBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+    paddingHorizontal: spacing[3],
+    paddingVertical: spacing[1],
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent.subtle,
+  },
+  stagedWrap: {
+    gap: spacing[3],
+  },
+  stagedTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+  },
+  stagedThumb: {
+    width: 56,
+    height: 72,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface2,
+  },
+  stagedInfoCol: {
+    flex: 1,
+    gap: spacing[1],
+  },
+  stagedBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+    marginTop: 2,
+  },
+  inlineChipBtn: {
+    paddingHorizontal: spacing[2],
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.bg.surface2,
+  },
+  inlineDangerChipBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing[2],
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.semantic.dangerSubtle,
+  },
+  suggestionBox: {
+    backgroundColor: colors.bg.surface2,
+    borderRadius: radii.sm,
+    padding: spacing[3],
+    gap: spacing[2],
+  },
+  suggestionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+  },
+  suggestionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[1],
+  },
+  applyAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing[3],
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent.primary,
+  },
+  applyAllBtnPressed: {
+    opacity: 0.85,
+  },
+  applyAllText: {
+    color: colors.bg.canvas,
+    fontWeight: '600',
+  },
+  suggestionChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing[2],
+  },
+  suggestionChip: {
+    maxWidth: '100%',
+    paddingHorizontal: spacing[3],
+    paddingVertical: 6,
+    borderRadius: radii.pill,
+    backgroundColor: colors.bg.surface3,
+  },
+  suggestionChipApplied: {
+    backgroundColor: colors.accent.subtle,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.accent.primary,
+  },
+  receiptBannerText: {
+    paddingTop: 2,
   },
   pickerGroup: {
     gap: spacing[2],

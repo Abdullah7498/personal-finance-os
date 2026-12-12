@@ -29,6 +29,7 @@ import type {
   CategoryRecord,
   GoalContributionRecord,
   LedgerRecord,
+  ReceiptRecord,
   SavingsGoalRecord,
   StoredTransaction,
   TransactionRevisionRecord,
@@ -36,6 +37,15 @@ import type {
   UpdateSavingsGoalPatch,
 } from '@/data/repositories';
 import type { BackupRestoreCounts } from '@/data/backupBridge';
+import {
+  captureAndScanReceipt as runCaptureAndScanReceipt,
+  checkReceiptFilePresent,
+  cleanupReceiptFiles,
+  discardStagedReceiptFile,
+  type CaptureAndScanResult,
+  type ReceiptWorkflowDeps,
+  type StagedReceipt,
+} from '@/features/receipts/receiptWorkflow';
 import {
   applyValidatedBackupRestore,
   createLocalEncryptedBackup,
@@ -83,6 +93,7 @@ export interface CreateCategorizedTxParams {
   readonly localDate: string;
   readonly description?: string | null;
   readonly notes?: string | null;
+  readonly source?: 'manual' | 'receipt';
   readonly fxRateToReporting?: string;
 }
 
@@ -146,6 +157,17 @@ export interface FinanceContextValue {
   readonly unvoidTransaction: (transactionId: Uuid) => StoredTransaction;
   readonly deleteTransaction: (transactionId: Uuid) => StoredTransaction;
   readonly getTransactionRevisions: (transactionId: Uuid) => TransactionRevisionRecord[];
+  readonly captureAndScanReceipt: (
+    mode: 'camera' | 'library',
+    defaultCurrency: CurrencyCode,
+  ) => Promise<CaptureAndScanResult>;
+  readonly discardStagedReceipt: (localUri: string) => Promise<void>;
+  readonly attachReceiptToTransaction: (
+    transactionId: Uuid,
+    staged: StagedReceipt,
+  ) => Promise<ReceiptRecord>;
+  readonly removeReceipt: (receiptId: Uuid) => Promise<void>;
+  readonly verifyReceiptFileExists: (localUri: string | null) => Promise<boolean>;
   readonly setMonthlyOverallBudget: (overallLimitMinor: bigint | null) => BudgetRecord;
   readonly upsertCategoryBudget: (categoryId: Uuid, amountMinor: bigint) => BudgetItemRecord;
   readonly removeCategoryBudget: (budgetItemId: Uuid) => void;
@@ -199,6 +221,8 @@ export interface FinanceProviderProps {
   readonly runtimeFactory?: () => Promise<LocalFinanceRuntime>;
   /** Optional custom backup storage/KDF dependencies for automated tests. */
   readonly backupDeps?: BackupWorkflowDeps;
+  /** Optional custom receipt picker/storage/OCR dependencies for automated tests. */
+  readonly receiptDeps?: ReceiptWorkflowDeps;
 }
 
 async function defaultOpenRuntime(): Promise<LocalFinanceRuntime> {
@@ -211,7 +235,12 @@ async function defaultOpenRuntime(): Promise<LocalFinanceRuntime> {
   });
 }
 
-export function FinanceProvider({ children, runtimeFactory, backupDeps }: FinanceProviderProps) {
+export function FinanceProvider({
+  children,
+  runtimeFactory,
+  backupDeps,
+  receiptDeps,
+}: FinanceProviderProps) {
   const runtimeRef = useRef<LocalFinanceRuntime | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -386,11 +415,15 @@ export function FinanceProvider({ children, runtimeFactory, backupDeps }: Financ
   const deleteTransaction = useCallback(
     (transactionId: Uuid): StoredTransaction => {
       const rt = requireRuntime();
+      const urisToClean = rt.detachReceiptsForTransaction(transactionId);
       const deleted = rt.deleteTransaction(transactionId);
+      if (urisToClean.length > 0) {
+        void cleanupReceiptFiles(urisToClean, receiptDeps);
+      }
       setSnapshot(rt.getSnapshot());
       return deleted;
     },
-    [requireRuntime],
+    [requireRuntime, receiptDeps],
   );
 
   const getTransactionRevisions = useCallback(
@@ -399,6 +432,75 @@ export function FinanceProvider({ children, runtimeFactory, backupDeps }: Financ
       return rt.getRevisions(transactionId);
     },
     [requireRuntime],
+  );
+
+  const captureAndScanReceipt = useCallback(
+    async (
+      mode: 'camera' | 'library',
+      defaultCurrency: CurrencyCode,
+    ): Promise<CaptureAndScanResult> => {
+      const rt = requireRuntime();
+      return runCaptureAndScanReceipt({
+        mode,
+        defaultCurrency,
+        nextReceiptId: () => rt.ctx.nextUuid(),
+        deps: receiptDeps,
+      });
+    },
+    [requireRuntime, receiptDeps],
+  );
+
+  const discardStagedReceipt = useCallback(
+    async (localUri: string): Promise<void> => {
+      await discardStagedReceiptFile(localUri, receiptDeps);
+    },
+    [receiptDeps],
+  );
+
+  const attachReceiptToTransaction = useCallback(
+    async (transactionId: Uuid, staged: StagedReceipt): Promise<ReceiptRecord> => {
+      const rt = requireRuntime();
+      const { receipt, replacedLocalUris } = rt.attachReceiptToTransaction({
+        id: staged.receiptId,
+        transactionId,
+        contentHash: staged.contentHash,
+        mime: staged.mime,
+        byteSize: staged.byteSize,
+        width: staged.width,
+        height: staged.height,
+        ocrEngine: staged.ocrEngine,
+        ocrStatus: staged.ocrStatus,
+        ocrText: staged.ocrText,
+        parsedJson: staged.parsedJson,
+        parseVersion: staged.parseVersion,
+        localUri: staged.localUri,
+        localPresent: true,
+      });
+      if (replacedLocalUris.length > 0) {
+        await cleanupReceiptFiles(replacedLocalUris, receiptDeps);
+      }
+      setSnapshot(rt.getSnapshot());
+      return receipt;
+    },
+    [requireRuntime, receiptDeps],
+  );
+
+  const removeReceipt = useCallback(
+    async (receiptId: Uuid): Promise<void> => {
+      const rt = requireRuntime();
+      const { removedLocalUri } = rt.removeReceipt(receiptId);
+      if (removedLocalUri) {
+        await cleanupReceiptFiles([removedLocalUri], receiptDeps);
+      }
+      setSnapshot(rt.getSnapshot());
+    },
+    [requireRuntime, receiptDeps],
+  );
+
+  const verifyReceiptFileExists = useCallback(
+    async (localUri: string | null): Promise<boolean> =>
+      checkReceiptFilePresent(localUri, receiptDeps),
+    [receiptDeps],
   );
 
   const setMonthlyOverallBudget = useCallback(
@@ -584,16 +686,20 @@ export function FinanceProvider({ children, runtimeFactory, backupDeps }: Financ
       consentDecision: ExportConsentDecision,
     ): Promise<DestructiveGateResult<{ readonly safetyBackupFileName: string }>> => {
       const rt = requireRuntime();
+      const receiptUrisBeforeReset = rt.listLocalReceiptUris();
       const outcome = await executeGuardedLocalReset({
         runtime: rt,
         passphrase,
         consentDecision,
         deps: backupDeps,
       });
+      if (outcome.executed && receiptUrisBeforeReset.length > 0) {
+        await cleanupReceiptFiles(receiptUrisBeforeReset, receiptDeps);
+      }
       setSnapshot(rt.getSnapshot());
       return outcome;
     },
-    [requireRuntime, backupDeps],
+    [requireRuntime, backupDeps, receiptDeps],
   );
 
   const value = useMemo<FinanceContextValue>(
@@ -617,6 +723,11 @@ export function FinanceProvider({ children, runtimeFactory, backupDeps }: Financ
       unvoidTransaction,
       deleteTransaction,
       getTransactionRevisions,
+      captureAndScanReceipt,
+      discardStagedReceipt,
+      attachReceiptToTransaction,
+      removeReceipt,
+      verifyReceiptFileExists,
       setMonthlyOverallBudget,
       upsertCategoryBudget,
       removeCategoryBudget,
@@ -657,6 +768,11 @@ export function FinanceProvider({ children, runtimeFactory, backupDeps }: Financ
       unvoidTransaction,
       deleteTransaction,
       getTransactionRevisions,
+      captureAndScanReceipt,
+      discardStagedReceipt,
+      attachReceiptToTransaction,
+      removeReceipt,
+      verifyReceiptFileExists,
       setMonthlyOverallBudget,
       upsertCategoryBudget,
       removeCategoryBudget,

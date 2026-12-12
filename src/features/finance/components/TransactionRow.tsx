@@ -1,3 +1,4 @@
+import { Paperclip } from 'lucide-react-native';
 import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
@@ -12,6 +13,7 @@ export interface TransactionRowProps {
   readonly accountsById: ReadonlyMap<Uuid, AccountRecord>;
   readonly categoriesById: ReadonlyMap<Uuid, CategoryRecord>;
   readonly privacyHidden: boolean;
+  readonly hasReceipt?: boolean;
   readonly showDivider?: boolean;
   readonly onPress?: (transactionId: Uuid) => void;
 }
@@ -21,6 +23,7 @@ export function TransactionRow({
   accountsById,
   categoriesById,
   privacyHidden,
+  hasReceipt = false,
   showDivider = false,
   onPress,
 }: TransactionRowProps) {
@@ -48,10 +51,27 @@ export function TransactionRow({
           >
             {vm.title}
           </Text>
-          {vm.subtitle ? (
-            <Text variant="subhead" tone="secondary" numberOfLines={1}>
-              {vm.subtitle}
-            </Text>
+          {vm.subtitle || hasReceipt ? (
+            <View style={styles.subtitleRow}>
+              {vm.subtitle ? (
+                <Text
+                  variant="subhead"
+                  tone="secondary"
+                  numberOfLines={1}
+                  style={styles.subtitleText}
+                >
+                  {vm.subtitle}
+                </Text>
+              ) : null}
+              {hasReceipt ? (
+                <Paperclip
+                  color={colors.accent.primary}
+                  size={12}
+                  strokeWidth={2}
+                  accessibilityLabel="Receipt attached"
+                />
+              ) : null}
+            </View>
           ) : null}
         </View>
 
@@ -101,6 +121,14 @@ const styles = StyleSheet.create({
   middle: {
     flex: 1,
     gap: 2,
+  },
+  subtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[1],
+  },
+  subtitleText: {
+    flexShrink: 1,
   },
   trailing: {
     alignItems: 'flex-end',
