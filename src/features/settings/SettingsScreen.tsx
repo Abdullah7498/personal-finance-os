@@ -1,0 +1,809 @@
+import { useRouter } from 'expo-router';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Database,
+  EyeOff,
+  FolderCog,
+  KeyRound,
+  Lock,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react-native';
+import React, { useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import type { CurrencyCode } from '@/core/currency';
+import { useFinance } from '@/features/finance/FinanceProvider';
+import { formatCurrencyHint } from '@/features/finance/formatters';
+import {
+  evaluatePassphraseStrength,
+  formatBackupErrorForUser,
+} from '@/features/settings/backupWorkflow';
+import { Button, Divider, Surface, Text } from '@/ui/primitives';
+import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
+
+const REPORTING_CURRENCIES: readonly CurrencyCode[] = ['PKR', 'USD', 'EUR', 'GBP', 'AED', 'SAR'];
+
+function formatTimestampShort(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return `${dt.toISOString().slice(0, 10)} ${dt.toISOString().slice(11, 16)} UTC`;
+}
+
+export function SettingsScreen() {
+  const router = useRouter();
+  const {
+    status,
+    errorMessage,
+    snapshot,
+    retryOpen,
+    loadDemoData,
+    updateLedgerPreferences,
+    setPrivacyHideAmountsDefault,
+    resetLocalLedgerWithSafetyBackup,
+  } = useFinance();
+
+  const [editingLedgerName, setEditingLedgerName] = useState(false);
+  const [ledgerNameInput, setLedgerNameInput] = useState('');
+  const [prefsError, setPrefsError] = useState<string | null>(null);
+  const [prefsNotice, setPrefsNotice] = useState<string | null>(null);
+
+  // Guarded reset panel state (strictly behind M4-A runWithDestructiveExportGate)
+  const [showResetPanel, setShowResetPanel] = useState(false);
+  const [resetPassphrase, setResetPassphrase] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+
+  if (status === 'loading') {
+    return (
+      <SafeAreaView style={styles.centerState} edges={['top']}>
+        <ActivityIndicator size="small" color={colors.accent.primary} />
+        <Text variant="subhead" tone="secondary">
+          Loading settings
+        </Text>
+      </SafeAreaView>
+    );
+  }
+
+  if (status === 'error' || !snapshot) {
+    return (
+      <SafeAreaView style={styles.centerState} edges={['top']}>
+        <Text variant="sectionTitle">Unable to load settings</Text>
+        <Text variant="subhead" tone="secondary" style={styles.centerSubtitle}>
+          {errorMessage ?? 'The encrypted local database could not be unlocked.'}
+        </Text>
+        <Button label="Try again" variant="primary" onPress={retryOpen} />
+      </SafeAreaView>
+    );
+  }
+
+  const hasTransactions = snapshot.transactions.length > 0;
+  const hasAnyUserData =
+    snapshot.accounts.length > 0 ||
+    snapshot.archivedAccounts.length > 0 ||
+    snapshot.transactions.length > 0 ||
+    snapshot.savingsGoals.length > 0 ||
+    snapshot.budgetItems.length > 0 ||
+    snapshot.monthlyBudget !== null;
+
+  const expenseCatCount = snapshot.categories.filter((c) => c.kind === 'expense').length;
+  const incomeCatCount = snapshot.categories.filter((c) => c.kind === 'income').length;
+  const resetStrength = evaluatePassphraseStrength(resetPassphrase);
+
+  const handleSaveLedgerName = () => {
+    setPrefsError(null);
+    setPrefsNotice(null);
+    try {
+      updateLedgerPreferences({ name: ledgerNameInput });
+      setEditingLedgerName(false);
+      setPrefsNotice('Ledger name updated.');
+    } catch (err) {
+      setPrefsError(err instanceof Error ? err.message : 'Could not update ledger name.');
+    }
+  };
+
+  const handleSelectReportingCurrency = (code: CurrencyCode) => {
+    if (code === snapshot.ledger.reportingCurrency) return;
+    setPrefsError(null);
+    setPrefsNotice(null);
+    try {
+      updateLedgerPreferences({ reportingCurrency: code });
+      setPrefsNotice(`Reporting currency updated to ${code}.`);
+    } catch (err) {
+      setPrefsError(err instanceof Error ? err.message : 'Could not change reporting currency.');
+    }
+  };
+
+  const handleExecuteGuardedReset = async () => {
+    setResetError(null);
+    setResetSuccess(null);
+    if (!resetStrength.ok) {
+      setResetError(resetStrength.message);
+      return;
+    }
+
+    setResetBusy(true);
+    try {
+      const outcome = await resetLocalLedgerWithSafetyBackup(resetPassphrase, 'export_and_proceed');
+      if (!outcome.executed) {
+        setResetError(outcome.message);
+        return;
+      }
+      setResetPassphrase('');
+      setShowResetPanel(false);
+      setResetSuccess(
+        `Local ledger reset complete. Verified safety backup saved as ${outcome.result.safetyBackupFileName}.`,
+      );
+    } catch (err) {
+      setResetError(formatBackupErrorForUser(err));
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.screen} edges={['top']}>
+      {/* Top Bar */}
+      <View style={styles.topBar}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={() => router.back()}
+          style={({ pressed }) => [styles.iconBtn, pressed ? styles.iconBtnPressed : undefined]}
+        >
+          <ChevronLeft color={colors.text.primary} size={22} strokeWidth={2} />
+        </Pressable>
+        <Text variant="sectionTitle" style={styles.headerTitle}>
+          Settings
+        </Text>
+        <View style={styles.headerSpacer} />
+      </View>
+
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Local Encrypted Ledger Summary */}
+        <Surface level="surface1" radius="md" padding={5} style={styles.summaryCard}>
+          <View style={styles.summaryTopRow}>
+            <View style={styles.shieldBox}>
+              <Lock color={colors.accent.primary} size={20} strokeWidth={2} />
+            </View>
+            <View style={styles.summaryCopy}>
+              <Text variant="sectionTitle">{snapshot.ledger.name}</Text>
+              <Text variant="caption" tone="accent">
+                {snapshot.cipherVersion
+                  ? `Encrypted SQLCipher ${snapshot.cipherVersion} · Local-only`
+                  : 'Encrypted on device · Local-only'}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.statsGrid}>
+            <View style={styles.statCell}>
+              <Text variant="sectionTitle" style={styles.tabularText}>
+                {snapshot.accounts.length}
+              </Text>
+              <Text variant="caption" tone="tertiary">
+                Accounts
+              </Text>
+            </View>
+            <View style={styles.statCell}>
+              <Text variant="sectionTitle" style={styles.tabularText}>
+                {snapshot.transactions.length}
+              </Text>
+              <Text variant="caption" tone="tertiary">
+                Entries
+              </Text>
+            </View>
+            <View style={styles.statCell}>
+              <Text variant="sectionTitle" style={styles.tabularText}>
+                {snapshot.budgetItems.length}
+              </Text>
+              <Text variant="caption" tone="tertiary">
+                Budgets
+              </Text>
+            </View>
+            <View style={styles.statCell}>
+              <Text variant="sectionTitle" style={styles.tabularText}>
+                {snapshot.savingsGoals.length}
+              </Text>
+              <Text variant="caption" tone="tertiary">
+                Goals
+              </Text>
+            </View>
+          </View>
+        </Surface>
+
+        {/* Encrypted Local Backup & Restore Entry */}
+        <View style={styles.section}>
+          <Text variant="sectionTitle" style={styles.sectionHeading}>
+            Security & backups
+          </Text>
+          <Surface level="surface1" radius="md" padding={5} style={styles.card}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open encrypted backup and restore"
+              onPress={() => router.push('/backup')}
+              style={({ pressed }) => [styles.navRow, pressed ? styles.rowPressed : undefined]}
+            >
+              <View style={styles.rowLeft}>
+                <View style={styles.accentIconBox}>
+                  <KeyRound color={colors.accent.primary} size={18} strokeWidth={2} />
+                </View>
+                <View style={styles.rowCopy}>
+                  <Text variant="bodyMedium">Encrypted backup & restore</Text>
+                  <Text variant="caption" tone="tertiary" numberOfLines={2}>
+                    {snapshot.preferences.lastBackupAt
+                      ? `Last backup ${formatTimestampShort(snapshot.preferences.lastBackupAt)}`
+                      : 'AES-256-GCM passphrase-encrypted .pfosbackup archive'}
+                  </Text>
+                </View>
+              </View>
+              <ChevronRight color={colors.text.tertiary} size={18} strokeWidth={1.8} />
+            </Pressable>
+          </Surface>
+        </View>
+
+        {/* Ledger & Display Preferences */}
+        <View style={styles.section}>
+          <Text variant="sectionTitle" style={styles.sectionHeading}>
+            Ledger & display
+          </Text>
+          <Surface level="surface1" radius="md" padding={5} style={styles.card}>
+            {/* Ledger name */}
+            <View style={styles.prefBlock}>
+              <View style={styles.prefHeaderRow}>
+                <View style={styles.rowCopy}>
+                  <Text variant="bodyMedium">Ledger name</Text>
+                  <Text variant="caption" tone="tertiary">
+                    {snapshot.ledger.name}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setLedgerNameInput(snapshot.ledger.name);
+                    setEditingLedgerName((prev) => !prev);
+                    setPrefsError(null);
+                  }}
+                  style={styles.smallPill}
+                >
+                  <Text variant="caption" tone="accent">
+                    {editingLedgerName ? 'Close' : 'Edit'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {editingLedgerName ? (
+                <View style={styles.inlineEditRow}>
+                  <TextInput
+                    value={ledgerNameInput}
+                    onChangeText={setLedgerNameInput}
+                    maxLength={60}
+                    placeholder="Personal"
+                    placeholderTextColor={colors.text.tertiary}
+                    selectionColor={colors.accent.primary}
+                    accessibilityLabel="Ledger name"
+                    style={styles.input}
+                  />
+                  <Button label="Save name" variant="primary" onPress={handleSaveLedgerName} />
+                </View>
+              ) : null}
+            </View>
+
+            <Divider />
+
+            {/* Reporting currency */}
+            <View style={styles.prefBlock}>
+              <View style={styles.prefHeaderRow}>
+                <View style={styles.rowCopy}>
+                  <Text variant="bodyMedium">Reporting currency</Text>
+                  <Text variant="caption" tone="tertiary">
+                    {hasTransactions
+                      ? `Locked to ${snapshot.ledger.reportingCurrency} to protect historical FX snapshots`
+                      : `Primary display currency (${snapshot.ledger.reportingCurrency})`}
+                  </Text>
+                </View>
+                <View style={styles.currencyTag}>
+                  <Text variant="caption" tone="accent">
+                    {snapshot.ledger.reportingCurrency}
+                  </Text>
+                </View>
+              </View>
+
+              {!hasTransactions ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.chipRow}
+                >
+                  {REPORTING_CURRENCIES.map((code) => {
+                    const selected = snapshot.ledger.reportingCurrency === code;
+                    return (
+                      <Pressable
+                        key={code}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        onPress={() => handleSelectReportingCurrency(code)}
+                        style={[styles.chip, selected ? styles.chipActive : undefined]}
+                      >
+                        <Text variant="caption" tone={selected ? 'accent' : 'secondary'}>
+                          {formatCurrencyHint(code)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              ) : null}
+            </View>
+
+            <Divider />
+
+            {/* Privacy balance masking default */}
+            <View style={styles.switchRow}>
+              <View style={styles.rowLeft}>
+                <View style={styles.neutralIconBox}>
+                  <EyeOff color={colors.text.secondary} size={17} strokeWidth={1.8} />
+                </View>
+                <View style={styles.rowCopy}>
+                  <Text variant="bodyMedium">Hide balances by default</Text>
+                  <Text variant="caption" tone="tertiary">
+                    Mask monetary figures automatically on app launch
+                  </Text>
+                </View>
+              </View>
+              <Switch
+                accessibilityLabel="Hide balances by default"
+                value={snapshot.preferences.privacyHideAmountsDefault}
+                onValueChange={(next) => {
+                  setPrivacyHideAmountsDefault(next);
+                  setPrefsNotice(
+                    next
+                      ? 'Balances will start hidden on launch.'
+                      : 'Balances will be visible on launch.',
+                  );
+                }}
+                trackColor={{ false: colors.bg.surface3, true: colors.accent.subtle }}
+                thumbColor={
+                  snapshot.preferences.privacyHideAmountsDefault
+                    ? colors.accent.primary
+                    : colors.text.secondary
+                }
+              />
+            </View>
+
+            {prefsError ? (
+              <Text variant="caption" tone="danger">
+                {prefsError}
+              </Text>
+            ) : null}
+            {prefsNotice ? (
+              <Text variant="caption" tone="accent">
+                {prefsNotice}
+              </Text>
+            ) : null}
+          </Surface>
+        </View>
+
+        {/* Category Management */}
+        <View style={styles.section}>
+          <Text variant="sectionTitle" style={styles.sectionHeading}>
+            Categories
+          </Text>
+          <Surface level="surface1" radius="md" padding={5} style={styles.card}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Manage categories"
+              onPress={() => router.push('/categories')}
+              style={({ pressed }) => [styles.navRow, pressed ? styles.rowPressed : undefined]}
+            >
+              <View style={styles.rowLeft}>
+                <View style={styles.neutralIconBox}>
+                  <FolderCog color={colors.accent.primary} size={18} strokeWidth={1.85} />
+                </View>
+                <View style={styles.rowCopy}>
+                  <Text variant="bodyMedium">Manage categories</Text>
+                  <Text variant="caption" tone="tertiary">
+                    {expenseCatCount} expense · {incomeCatCount} income categories
+                  </Text>
+                </View>
+              </View>
+              <ChevronRight color={colors.text.tertiary} size={18} strokeWidth={1.8} />
+            </Pressable>
+          </Surface>
+        </View>
+
+        {/* Sample Data & Guarded Reset */}
+        <View style={styles.section}>
+          <Text variant="sectionTitle" style={styles.sectionHeading}>
+            Data management
+          </Text>
+          <Surface level="surface1" radius="md" padding={5} style={styles.card}>
+            {!snapshot.demoDataLoaded && !hasAnyUserData ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={loadDemoData}
+                  style={({ pressed }) => [styles.navRow, pressed ? styles.rowPressed : undefined]}
+                >
+                  <View style={styles.rowLeft}>
+                    <View style={styles.accentIconBox}>
+                      <Sparkles color={colors.accent.primary} size={18} strokeWidth={1.85} />
+                    </View>
+                    <View style={styles.rowCopy}>
+                      <Text variant="bodyMedium">Load sample data</Text>
+                      <Text variant="caption" tone="tertiary">
+                        Populate demo accounts, transactions, budgets, and goals locally
+                      </Text>
+                    </View>
+                  </View>
+                  <ChevronRight color={colors.text.tertiary} size={18} strokeWidth={1.8} />
+                </Pressable>
+                <Divider />
+              </>
+            ) : null}
+
+            <View style={styles.prefBlock}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Reset local ledger"
+                disabled={!hasAnyUserData}
+                onPress={() => {
+                  setShowResetPanel((prev) => !prev);
+                  setResetError(null);
+                  setResetSuccess(null);
+                }}
+                style={({ pressed }) => [
+                  styles.navRow,
+                  !hasAnyUserData ? styles.disabledRow : undefined,
+                  pressed && hasAnyUserData ? styles.rowPressed : undefined,
+                ]}
+              >
+                <View style={styles.rowLeft}>
+                  <View style={styles.dangerIconBox}>
+                    <RotateCcw color={colors.semantic.danger} size={17} strokeWidth={2} />
+                  </View>
+                  <View style={styles.rowCopy}>
+                    <Text variant="bodyMedium" tone={hasAnyUserData ? 'danger' : 'tertiary'}>
+                      Reset local ledger data
+                    </Text>
+                    <Text variant="caption" tone="tertiary">
+                      {hasAnyUserData
+                        ? 'Requires a verified encrypted safety backup before wiping'
+                        : 'Ledger is already empty'}
+                    </Text>
+                  </View>
+                </View>
+                <ChevronRight color={colors.text.tertiary} size={18} strokeWidth={1.8} />
+              </Pressable>
+
+              {showResetPanel && hasAnyUserData ? (
+                <Surface level="surface2" radius="sm" padding={4} style={styles.resetBox}>
+                  <View style={styles.resetBannerRow}>
+                    <ShieldAlert color={colors.semantic.warning} size={16} strokeWidth={2} />
+                    <Text variant="caption" tone="warning" style={styles.resetBannerText}>
+                      Destructive guard active: an encrypted safety backup is written and verified
+                      before any data is cleared.
+                    </Text>
+                  </View>
+
+                  <TextInput
+                    value={resetPassphrase}
+                    onChangeText={setResetPassphrase}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="Safety backup passphrase (12+ chars)"
+                    placeholderTextColor={colors.text.tertiary}
+                    selectionColor={colors.accent.primary}
+                    accessibilityLabel="Safety backup passphrase for reset"
+                    style={styles.input}
+                  />
+
+                  <Text
+                    variant="caption"
+                    tone={
+                      resetPassphrase.length === 0
+                        ? 'tertiary'
+                        : resetStrength.ok
+                          ? 'accent'
+                          : 'warning'
+                    }
+                  >
+                    {resetStrength.message}
+                  </Text>
+
+                  {resetError ? (
+                    <Text variant="caption" tone="danger">
+                      {resetError}
+                    </Text>
+                  ) : null}
+
+                  <View style={styles.resetActions}>
+                    <Button
+                      label={resetBusy ? 'Backing up & resetting...' : 'Back up & reset ledger'}
+                      variant="primary"
+                      disabled={resetBusy || !resetStrength.ok}
+                      onPress={() => void handleExecuteGuardedReset()}
+                    />
+                    <Button
+                      label="Cancel"
+                      variant="secondary"
+                      disabled={resetBusy}
+                      onPress={() => {
+                        setShowResetPanel(false);
+                        setResetPassphrase('');
+                        setResetError(null);
+                      }}
+                    />
+                  </View>
+                </Surface>
+              ) : null}
+
+              {resetSuccess ? (
+                <View style={styles.successRow}>
+                  <ShieldCheck color={colors.accent.primary} size={15} strokeWidth={2} />
+                  <Text variant="caption" tone="accent" style={styles.resetBannerText}>
+                    {resetSuccess}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          </Surface>
+        </View>
+
+        {/* Storage Footer */}
+        <View style={styles.footerRow}>
+          <Database color={colors.text.tertiary} size={14} strokeWidth={1.8} />
+          <Text variant="caption" tone="tertiary">
+            Offline-first encrypted SQLite · Schema v4 · Zero cloud upload
+          </Text>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+    backgroundColor: colors.bg.canvas,
+  },
+  centerState: {
+    flex: 1,
+    backgroundColor: colors.bg.canvas,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing[6],
+    gap: spacing[3],
+  },
+  centerSubtitle: {
+    textAlign: 'center',
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: layout.screenGutter,
+    paddingTop: spacing[2],
+    paddingBottom: spacing[3],
+  },
+  headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+  },
+  headerSpacer: {
+    width: layout.minTouchTarget,
+  },
+  iconBtn: {
+    width: layout.minTouchTarget,
+    height: layout.minTouchTarget,
+    borderRadius: radii.pill,
+    backgroundColor: colors.bg.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconBtnPressed: {
+    backgroundColor: colors.bg.surface2,
+  },
+  scrollContent: {
+    paddingHorizontal: layout.screenGutter,
+    paddingBottom: spacing[10],
+    gap: spacing[5],
+  },
+  summaryCard: {
+    gap: spacing[4],
+  },
+  summaryTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+  },
+  shieldBox: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.sm,
+    backgroundColor: colors.accent.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  summaryCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  statsGrid: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+    paddingTop: spacing[1],
+  },
+  statCell: {
+    flex: 1,
+    backgroundColor: colors.bg.surface2,
+    borderRadius: radii.sm,
+    paddingVertical: spacing[3],
+    alignItems: 'center',
+    gap: 2,
+  },
+  section: {
+    gap: spacing[2] + 2,
+  },
+  sectionHeading: {
+    paddingHorizontal: spacing[1],
+  },
+  card: {
+    gap: spacing[4],
+  },
+  navRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[3],
+  },
+  disabledRow: {
+    opacity: 0.45,
+  },
+  rowPressed: {
+    opacity: 0.72,
+  },
+  rowLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+    minWidth: 0,
+  },
+  rowCopy: {
+    flex: 1,
+    gap: 2,
+    minWidth: 0,
+  },
+  accentIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.sm,
+    backgroundColor: colors.accent.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  neutralIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dangerIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.sm,
+    backgroundColor: colors.semantic.dangerSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  prefBlock: {
+    gap: spacing[3],
+  },
+  prefHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[3],
+  },
+  smallPill: {
+    paddingHorizontal: spacing[3],
+    paddingVertical: spacing[1] + 2,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent.subtle,
+  },
+  currencyTag: {
+    paddingHorizontal: spacing[3],
+    paddingVertical: spacing[1] + 1,
+    borderRadius: radii.sm,
+    backgroundColor: colors.accent.subtle,
+  },
+  inlineEditRow: {
+    gap: spacing[2] + 2,
+  },
+  input: {
+    ...typography.body,
+    color: colors.text.primary,
+    backgroundColor: colors.bg.surface2,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.hairline,
+    paddingHorizontal: spacing[4],
+    paddingVertical: spacing[3],
+  },
+  chipRow: {
+    gap: spacing[2],
+  },
+  chip: {
+    paddingHorizontal: spacing[3],
+    paddingVertical: spacing[2],
+    borderRadius: radii.pill,
+    backgroundColor: colors.bg.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.hairline,
+  },
+  chipActive: {
+    backgroundColor: colors.accent.subtle,
+    borderColor: colors.accent.primary,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[3],
+  },
+  resetBox: {
+    gap: spacing[3],
+  },
+  resetBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing[2],
+  },
+  resetBannerText: {
+    flex: 1,
+  },
+  resetActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing[2],
+  },
+  successRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing[2],
+    paddingTop: spacing[1],
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing[2],
+    paddingVertical: spacing[2],
+  },
+  tabularText: {
+    fontVariant: ['tabular-nums'],
+  },
+});

@@ -7,6 +7,7 @@ import {
   EyeOff,
   Lock,
   Plus,
+  Settings,
   Sparkles,
 } from 'lucide-react-native';
 import React from 'react';
@@ -84,6 +85,15 @@ export function CommandCenterScreen() {
           </View>
 
           <View style={styles.topActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open settings"
+              onPress={() => router.push('/settings')}
+              style={({ pressed }) => [styles.iconBtn, pressed ? styles.iconBtnPressed : undefined]}
+            >
+              <Settings color={colors.text.secondary} size={20} strokeWidth={1.75} />
+            </Pressable>
+
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={privacyHidden ? 'Show amounts' : 'Hide amounts'}

@@ -26,14 +26,35 @@ import type {
   AccountRecord,
   BudgetItemRecord,
   BudgetRecord,
+  CategoryRecord,
   GoalContributionRecord,
+  LedgerRecord,
   SavingsGoalRecord,
   StoredTransaction,
   TransactionRevisionRecord,
   UpdateAccountPatch,
   UpdateSavingsGoalPatch,
 } from '@/data/repositories';
+import type { BackupRestoreCounts } from '@/data/backupBridge';
+import {
+  applyValidatedBackupRestore,
+  createLocalEncryptedBackup,
+  decryptAndPreviewBackup,
+  executeGuardedLocalReset,
+  exportEncryptedCopyToFolder,
+  listSavedEncryptedBackups,
+  readSavedBackupBytes,
+  type BackupWorkflowDeps,
+  type CreatedBackupSummary,
+  type DecryptedBackupPreview,
+  type SavedBackupListItem,
+} from '@/features/settings/backupWorkflow';
 import { logger } from '@/lib/logger';
+import type {
+  BackupSnapshotV1,
+  DestructiveGateResult,
+  ExportConsentDecision,
+} from '@/services/backup';
 import {
   ExpoDatabaseFileInspector,
   expoRandomBytes,
@@ -133,6 +154,41 @@ export interface FinanceContextValue {
   readonly deleteSavingsGoal: (goalId: Uuid) => void;
   readonly addGoalContribution: (params: AddGoalContributionParams) => GoalContributionRecord;
   readonly deleteGoalContribution: (contributionId: Uuid) => void;
+  readonly updateLedgerPreferences: (patch: {
+    readonly name?: string;
+    readonly reportingCurrency?: CurrencyCode;
+    readonly monthStartDay?: number;
+  }) => LedgerRecord;
+  readonly setPrivacyHideAmountsDefault: (hideByDefault: boolean) => void;
+  readonly createCategory: (params: {
+    readonly name: string;
+    readonly kind: 'income' | 'expense';
+    readonly icon?: string | null;
+    readonly color?: string | null;
+  }) => CategoryRecord;
+  readonly updateCategory: (
+    categoryId: Uuid,
+    patch: {
+      readonly name?: string;
+      readonly icon?: string | null;
+      readonly color?: string | null;
+    },
+  ) => CategoryRecord;
+  readonly createEncryptedBackup: (passphrase: string) => Promise<CreatedBackupSummary>;
+  readonly listEncryptedBackups: () => Promise<SavedBackupListItem[]>;
+  readonly readEncryptedBackupBytes: (fileName: string) => Promise<Uint8Array>;
+  readonly exportEncryptedBackupCopy: (
+    fileName: string,
+  ) => Promise<{ readonly exportedUri: string } | null>;
+  readonly previewEncryptedBackup: (
+    bytes: Uint8Array,
+    passphrase: string,
+  ) => Promise<DecryptedBackupPreview>;
+  readonly restoreEncryptedBackup: (snapshot: BackupSnapshotV1) => BackupRestoreCounts;
+  readonly resetLocalLedgerWithSafetyBackup: (
+    passphrase: string,
+    consentDecision: ExportConsentDecision,
+  ) => Promise<DestructiveGateResult<{ readonly safetyBackupFileName: string }>>;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -141,6 +197,8 @@ export interface FinanceProviderProps {
   readonly children: ReactNode;
   /** Optional custom runtime factory for deterministic automated tests. */
   readonly runtimeFactory?: () => Promise<LocalFinanceRuntime>;
+  /** Optional custom backup storage/KDF dependencies for automated tests. */
+  readonly backupDeps?: BackupWorkflowDeps;
 }
 
 async function defaultOpenRuntime(): Promise<LocalFinanceRuntime> {
@@ -153,7 +211,7 @@ async function defaultOpenRuntime(): Promise<LocalFinanceRuntime> {
   });
 }
 
-export function FinanceProvider({ children, runtimeFactory }: FinanceProviderProps) {
+export function FinanceProvider({ children, runtimeFactory, backupDeps }: FinanceProviderProps) {
   const runtimeRef = useRef<LocalFinanceRuntime | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -175,7 +233,9 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
           return;
         }
         runtimeRef.current = runtime;
-        setSnapshot(runtime.getSnapshot());
+        const initialSnap = runtime.getSnapshot();
+        setSnapshot(initialSnap);
+        setPrivacyHidden(initialSnap.preferences.privacyHideAmountsDefault);
         setStatus('ready');
       } catch (err) {
         if (cancelled) {
@@ -418,6 +478,124 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
     [requireRuntime],
   );
 
+  const updateLedgerPreferences = useCallback(
+    (patch: {
+      readonly name?: string;
+      readonly reportingCurrency?: CurrencyCode;
+      readonly monthStartDay?: number;
+    }): LedgerRecord => {
+      const rt = requireRuntime();
+      const updated = rt.updateLedgerPreferences(patch);
+      setSnapshot(rt.getSnapshot());
+      return updated;
+    },
+    [requireRuntime],
+  );
+
+  const setPrivacyHideAmountsDefault = useCallback(
+    (hideByDefault: boolean): void => {
+      const rt = requireRuntime();
+      rt.setPrivacyHideAmountsDefault(hideByDefault);
+      setPrivacyHidden(hideByDefault);
+      setSnapshot(rt.getSnapshot());
+    },
+    [requireRuntime],
+  );
+
+  const createCategory = useCallback(
+    (params: {
+      readonly name: string;
+      readonly kind: 'income' | 'expense';
+      readonly icon?: string | null;
+      readonly color?: string | null;
+    }): CategoryRecord => {
+      const rt = requireRuntime();
+      const created = rt.createCategory(params);
+      setSnapshot(rt.getSnapshot());
+      return created;
+    },
+    [requireRuntime],
+  );
+
+  const updateCategory = useCallback(
+    (
+      categoryId: Uuid,
+      patch: {
+        readonly name?: string;
+        readonly icon?: string | null;
+        readonly color?: string | null;
+      },
+    ): CategoryRecord => {
+      const rt = requireRuntime();
+      const updated = rt.updateCategory(categoryId, patch);
+      setSnapshot(rt.getSnapshot());
+      return updated;
+    },
+    [requireRuntime],
+  );
+
+  const createEncryptedBackup = useCallback(
+    async (passphrase: string): Promise<CreatedBackupSummary> => {
+      const rt = requireRuntime();
+      const summary = await createLocalEncryptedBackup(rt, passphrase, backupDeps);
+      setSnapshot(rt.getSnapshot());
+      return summary;
+    },
+    [requireRuntime, backupDeps],
+  );
+
+  const listEncryptedBackups = useCallback(
+    async (): Promise<SavedBackupListItem[]> => listSavedEncryptedBackups(backupDeps),
+    [backupDeps],
+  );
+
+  const readEncryptedBackupBytes = useCallback(
+    async (fileName: string): Promise<Uint8Array> => readSavedBackupBytes(fileName, backupDeps),
+    [backupDeps],
+  );
+
+  const exportEncryptedBackupCopy = useCallback(
+    async (fileName: string): Promise<{ readonly exportedUri: string } | null> =>
+      exportEncryptedCopyToFolder(fileName, backupDeps),
+    [backupDeps],
+  );
+
+  const previewEncryptedBackup = useCallback(
+    async (bytes: Uint8Array, passphrase: string): Promise<DecryptedBackupPreview> =>
+      decryptAndPreviewBackup(bytes, passphrase),
+    [],
+  );
+
+  const restoreEncryptedBackup = useCallback(
+    (validatedSnapshot: BackupSnapshotV1): BackupRestoreCounts => {
+      const rt = requireRuntime();
+      const counts = applyValidatedBackupRestore(rt, validatedSnapshot);
+      const nextSnap = rt.getSnapshot();
+      setSnapshot(nextSnap);
+      setPrivacyHidden(nextSnap.preferences.privacyHideAmountsDefault);
+      return counts;
+    },
+    [requireRuntime],
+  );
+
+  const resetLocalLedgerWithSafetyBackup = useCallback(
+    async (
+      passphrase: string,
+      consentDecision: ExportConsentDecision,
+    ): Promise<DestructiveGateResult<{ readonly safetyBackupFileName: string }>> => {
+      const rt = requireRuntime();
+      const outcome = await executeGuardedLocalReset({
+        runtime: rt,
+        passphrase,
+        consentDecision,
+        deps: backupDeps,
+      });
+      setSnapshot(rt.getSnapshot());
+      return outcome;
+    },
+    [requireRuntime, backupDeps],
+  );
+
   const value = useMemo<FinanceContextValue>(
     () => ({
       status,
@@ -447,6 +625,17 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
       deleteSavingsGoal,
       addGoalContribution,
       deleteGoalContribution,
+      updateLedgerPreferences,
+      setPrivacyHideAmountsDefault,
+      createCategory,
+      updateCategory,
+      createEncryptedBackup,
+      listEncryptedBackups,
+      readEncryptedBackupBytes,
+      exportEncryptedBackupCopy,
+      previewEncryptedBackup,
+      restoreEncryptedBackup,
+      resetLocalLedgerWithSafetyBackup,
     }),
     [
       status,
@@ -476,6 +665,17 @@ export function FinanceProvider({ children, runtimeFactory }: FinanceProviderPro
       deleteSavingsGoal,
       addGoalContribution,
       deleteGoalContribution,
+      updateLedgerPreferences,
+      setPrivacyHideAmountsDefault,
+      createCategory,
+      updateCategory,
+      createEncryptedBackup,
+      listEncryptedBackups,
+      readEncryptedBackupBytes,
+      exportEncryptedBackupCopy,
+      previewEncryptedBackup,
+      restoreEncryptedBackup,
+      resetLocalLedgerWithSafetyBackup,
     ],
   );
 

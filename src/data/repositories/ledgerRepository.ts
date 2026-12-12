@@ -155,4 +155,93 @@ export class LedgerRepository {
       return this.getById(id)!;
     });
   }
+
+  /**
+   * Updates personal ledger metadata. Changing `reportingCurrency` is strictly permitted
+   * only when zero active transactions exist so historical FX snapshots remain immutable.
+   */
+  update(
+    ledgerId: Uuid,
+    patch: {
+      readonly name?: string;
+      readonly reportingCurrency?: CurrencyCode;
+      readonly monthStartDay?: number;
+    },
+  ): LedgerRecord {
+    return this.ctx.driver.withImmediateTransaction(() => {
+      const existing = this.getById(ledgerId);
+      if (!existing) {
+        throw new Error(`Ledger ${ledgerId} not found.`);
+      }
+
+      const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+      if (nextName.length < 1 || nextName.length > 60) {
+        throw new RangeError('Ledger name must be 1–60 characters.');
+      }
+
+      const nextCurrency =
+        patch.reportingCurrency !== undefined
+          ? assertCurrencyCode(patch.reportingCurrency)
+          : existing.reportingCurrency;
+
+      if (nextCurrency !== existing.reportingCurrency) {
+        const txCount = this.ctx.driver.getFirst<{ count: number }>(
+          'SELECT COUNT(*) AS count FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL;',
+          [ledgerId],
+        );
+        if ((txCount?.count ?? 0) > 0) {
+          throw new Error(
+            'Reporting currency cannot be changed after transactions have been recorded.',
+          );
+        }
+      }
+
+      const nextMonthStartDay =
+        patch.monthStartDay !== undefined ? patch.monthStartDay : existing.monthStartDay;
+      if (!Number.isInteger(nextMonthStartDay) || nextMonthStartDay < 1 || nextMonthStartDay > 28) {
+        throw new RangeError('Month start day must be an integer between 1 and 28.');
+      }
+
+      const changedFields: string[] = [];
+      if (nextName !== existing.name) changedFields.push('name');
+      if (nextCurrency !== existing.reportingCurrency) changedFields.push('reporting_currency');
+      if (nextMonthStartDay !== existing.monthStartDay) changedFields.push('month_start_day');
+      if (changedFields.length === 0) {
+        return existing;
+      }
+
+      const now = this.ctx.nowMs();
+      const hlc = tickPersistedHlc(this.ctx);
+      const mutationId = this.ctx.nextUuid();
+
+      this.ctx.driver.run(
+        `UPDATE ledgers
+         SET name = ?, reporting_currency = ?, month_start_day = ?,
+             updated_at = ?, last_mutation_id = ?, origin_device_id = ?
+         WHERE id = ?;`,
+        [nextName, nextCurrency, nextMonthStartDay, now, mutationId, this.ctx.deviceId, ledgerId],
+      );
+
+      this.outbox.enqueue({
+        mutationId,
+        scopeType: 'ledger',
+        scopeId: ledgerId,
+        entity: 'ledger',
+        entityId: ledgerId,
+        op: 'upsert',
+        baseVersion: existing.version > 0 ? existing.version : null,
+        hlc,
+        changedFields,
+        payload: {
+          id: ledgerId,
+          name: nextName,
+          reporting_currency: nextCurrency,
+          month_start_day: nextMonthStartDay,
+          updated_at: new Date(now).toISOString(),
+        },
+      });
+
+      return this.getById(ledgerId)!;
+    });
+  }
 }

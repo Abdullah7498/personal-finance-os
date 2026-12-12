@@ -101,6 +101,12 @@ export interface CategorySpendItem {
   readonly sharePercent: number;
 }
 
+export interface LocalDevicePreferences {
+  readonly privacyHideAmountsDefault: boolean;
+  readonly lastBackupAt: string | null;
+  readonly lastBackupFileName: string | null;
+}
+
 export interface LedgerSnapshot {
   readonly ledger: LedgerRecord;
   /** Active (non-archived) accounts. */
@@ -125,6 +131,7 @@ export interface LedgerSnapshot {
   readonly budgetOverrides: readonly BudgetPeriodOverrideRecord[];
   readonly savingsGoals: readonly SavingsGoalRecord[];
   readonly goalContributions: readonly GoalContributionRecord[];
+  readonly preferences: LocalDevicePreferences;
   readonly demoDataLoaded: boolean;
   readonly cipherVersion: string | null;
 }
@@ -389,7 +396,7 @@ export class LocalFinanceRuntime {
   readonly transactionRepo: TransactionRepository;
   readonly budgetRepo: BudgetRepository;
   readonly savingsGoalRepo: SavingsGoalRepository;
-  readonly ledgerId: Uuid;
+  ledgerId: Uuid;
   private readonly nowMs: () => number;
 
   constructor(db: EncryptedDatabaseHandle, ctx: RepositoryContext, nowMs: () => number) {
@@ -550,6 +557,8 @@ export class LocalFinanceRuntime {
     });
     const goalContributions = this.savingsGoalRepo.listContributionsByLedger(this.ledgerId);
 
+    const preferences = this.getPreferences();
+
     const demoState = this.db.driver.getFirst<{ value: string }>(
       "SELECT value FROM sync_state WHERE key = 'demo_data_loaded';",
     );
@@ -577,6 +586,7 @@ export class LocalFinanceRuntime {
       budgetOverrides: Object.freeze(budgetOverrides),
       savingsGoals: Object.freeze(savingsGoals),
       goalContributions: Object.freeze(goalContributions),
+      preferences,
       demoDataLoaded: demoState?.value === '1',
       cipherVersion: this.db.cipherVersion,
     });
@@ -956,6 +966,109 @@ export class LocalFinanceRuntime {
 
   deleteGoalContribution(contributionId: Uuid): void {
     this.savingsGoalRepo.deleteContribution(this.ledgerId, contributionId);
+  }
+
+  getPreferences(): LocalDevicePreferences {
+    const rows = this.db.driver.getAll<{ key: string; value: string }>(
+      `SELECT key, value FROM device_prefs
+       WHERE key IN ('privacy.hide_amounts_default', 'backup.last_exported_at', 'backup.last_file_name');`,
+    );
+    const map = new Map<string, string>();
+    for (const r of rows) {
+      map.set(r.key, r.value);
+    }
+    return Object.freeze({
+      privacyHideAmountsDefault: map.get('privacy.hide_amounts_default') === '1',
+      lastBackupAt: map.get('backup.last_exported_at') ?? null,
+      lastBackupFileName: map.get('backup.last_file_name') ?? null,
+    });
+  }
+
+  setPrivacyHideAmountsDefault(hideByDefault: boolean): LocalDevicePreferences {
+    this.db.driver.run('INSERT OR REPLACE INTO device_prefs (key, value) VALUES (?, ?);', [
+      'privacy.hide_amounts_default',
+      hideByDefault ? '1' : '0',
+    ]);
+    return this.getPreferences();
+  }
+
+  recordBackupMetadata(createdAtIso: string, fileName: string): LocalDevicePreferences {
+    this.db.driver.withImmediateTransaction(() => {
+      this.db.driver.run('INSERT OR REPLACE INTO device_prefs (key, value) VALUES (?, ?);', [
+        'backup.last_exported_at',
+        createdAtIso,
+      ]);
+      this.db.driver.run('INSERT OR REPLACE INTO device_prefs (key, value) VALUES (?, ?);', [
+        'backup.last_file_name',
+        fileName,
+      ]);
+    });
+    return this.getPreferences();
+  }
+
+  updateLedgerPreferences(patch: {
+    readonly name?: string;
+    readonly reportingCurrency?: CurrencyCode;
+    readonly monthStartDay?: number;
+  }): LedgerRecord {
+    return this.ledgerRepo.update(this.ledgerId, patch);
+  }
+
+  createCategory(params: {
+    readonly name: string;
+    readonly kind: 'income' | 'expense';
+    readonly icon?: string | null;
+    readonly color?: string | null;
+  }): CategoryRecord {
+    return this.categoryRepo.create({
+      ledgerId: this.ledgerId,
+      name: params.name,
+      kind: params.kind,
+      icon: params.icon ?? 'circle',
+      color: params.color ?? (params.kind === 'income' ? 'chart.emerald' : 'chart.azure'),
+    });
+  }
+
+  updateCategory(
+    categoryId: Uuid,
+    patch: {
+      readonly name?: string;
+      readonly icon?: string | null;
+      readonly color?: string | null;
+    },
+  ): CategoryRecord {
+    return this.categoryRepo.update(this.ledgerId, categoryId, patch);
+  }
+
+  setActiveLedgerId(nextLedgerId: Uuid): void {
+    this.ledgerId = nextLedgerId;
+  }
+
+  /**
+   * Atomically clears all user accounts, transactions, budgets, and savings goals while keeping
+   * the personal ledger and default categories intact. MUST ONLY be invoked inside the M4-A
+   * `runWithDestructiveExportGate` after verified encrypted backup persistence.
+   */
+  wipeLocalLedgerData(): void {
+    this.db.driver.withImmediateTransaction(() => {
+      this.db.driver.run('DELETE FROM goal_contributions;');
+      this.db.driver.run('DELETE FROM savings_goals;');
+      this.db.driver.run('DELETE FROM budget_period_overrides;');
+      this.db.driver.run('DELETE FROM budget_items;');
+      this.db.driver.run('DELETE FROM budgets;');
+      this.db.driver.run('DELETE FROM transaction_tags;');
+      this.db.driver.run('DELETE FROM transaction_revisions;');
+      this.db.driver.run('DELETE FROM transaction_lines;');
+      this.db.driver.run('DELETE FROM transactions;');
+      this.db.driver.run('DELETE FROM account_balance_cache;');
+      this.db.driver.run('DELETE FROM accounts;');
+      this.db.driver.run('DELETE FROM merchants;');
+      this.db.driver.run('DELETE FROM tags;');
+      this.db.driver.run('DELETE FROM sync_conflicts;');
+      this.db.driver.run('DELETE FROM sync_outbox;');
+      this.db.driver.run("DELETE FROM sync_state WHERE key = 'demo_data_loaded';");
+    });
+    this.categoryRepo.seedDefaults(this.ledgerId);
   }
 
   /**
