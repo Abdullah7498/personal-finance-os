@@ -193,7 +193,7 @@ export function CommandCenterScreen() {
                 </Text>
                 <MoneyText
                   variant="subhead"
-                  kind="neutral"
+                  kind={liquidAssetsDisplay.isNegative ? 'expense' : 'neutral'}
                   currencyLabel={liquidAssetsDisplay.currencyLabel}
                   majorFormatted={liquidAssetsDisplay.majorFormatted}
                   minorFormatted={liquidAssetsDisplay.minorFormatted}
