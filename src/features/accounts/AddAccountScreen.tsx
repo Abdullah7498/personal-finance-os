@@ -2,7 +2,7 @@ import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { X } from 'lucide-react-native';
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { parseFxRateString, type CurrencyCode } from '@/core/currency';
@@ -10,7 +10,7 @@ import { parseMoneyInput } from '@/core/money';
 import type { AccountKind } from '@/domain/transactions';
 import { useFinance } from '@/features/finance/FinanceProvider';
 import { formatAccountKindLabel } from '@/features/finance/formatters';
-import { Button, Surface, Text } from '@/ui/primitives';
+import { Button, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 const ACCOUNT_KINDS: readonly AccountKind[] = [
@@ -158,10 +158,9 @@ export function AddAccountScreen() {
         </Pressable>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {errorMessage ? (
           <Surface level="surface2" radius="sm" padding={3} style={styles.errorBanner}>
@@ -361,7 +360,7 @@ export function AddAccountScreen() {
         <View style={styles.submitWrap}>
           <Button label="Save account" variant="primary" onPress={handleSave} fullWidth />
         </View>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

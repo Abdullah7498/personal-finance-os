@@ -38,7 +38,14 @@ import {
   hasAnyReceiptSuggestion,
   type StagedReceipt,
 } from '@/features/receipts/receiptWorkflow';
-import { Button, Divider, MoneyText, Surface, Text } from '@/ui/primitives';
+import {
+  Button,
+  Divider,
+  KeyboardAwareScrollView,
+  MoneyText,
+  Surface,
+  Text,
+} from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 /**
@@ -330,10 +337,9 @@ export function ReceiptScanScreen() {
         </Pressable>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {errorMessage ? (
           <Surface level="surface2" radius="sm" padding={3} style={styles.errorBanner}>
@@ -744,7 +750,7 @@ export function ReceiptScanScreen() {
             </View>
           </>
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       <ReceiptViewerModal
         visible={viewerOpen}

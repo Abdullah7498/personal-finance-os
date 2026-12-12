@@ -12,15 +12,7 @@ import {
   ShieldCheck,
 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useFinance } from '@/features/finance/FinanceProvider';
@@ -32,7 +24,7 @@ import {
   type DecryptedBackupPreview,
   type SavedBackupListItem,
 } from '@/features/settings/backupWorkflow';
-import { Button, Divider, Surface, Text } from '@/ui/primitives';
+import { Button, Divider, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 function formatByteSize(bytes: number): string {
@@ -279,10 +271,9 @@ export function BackupScreen() {
         <View style={styles.headerSpacer} />
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {/* Security Guarantees Banner */}
         <Surface level="surface1" radius="md" padding={4} style={styles.infoBanner}>
@@ -638,7 +629,7 @@ export function BackupScreen() {
             )}
           </Surface>
         </View>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

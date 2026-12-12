@@ -2,6 +2,8 @@ export { Button } from './Button';
 export type { ButtonProps, ButtonVariant } from './Button';
 export { Divider } from './Divider';
 export type { DividerProps } from './Divider';
+export { KeyboardAwareScrollView } from './KeyboardAwareScrollView';
+export type { KeyboardAwareScrollViewProps } from './KeyboardAwareScrollView';
 export { ListRow } from './ListRow';
 export type { ListRowProps } from './ListRow';
 export { MoneyText } from './MoneyText';

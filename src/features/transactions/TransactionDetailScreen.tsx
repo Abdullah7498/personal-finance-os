@@ -53,7 +53,14 @@ import {
 } from '@/features/finance/formatters';
 import { ReceiptViewerModal } from '@/features/receipts/ReceiptViewerModal';
 import { formatReceiptFileSize } from '@/features/receipts/receiptWorkflow';
-import { Button, Divider, MoneyText, Surface, Text } from '@/ui/primitives';
+import {
+  Button,
+  Divider,
+  KeyboardAwareScrollView,
+  MoneyText,
+  Surface,
+  Text,
+} from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 interface EditSplitLegDraft {
@@ -448,10 +455,9 @@ export function TransactionDetailScreen() {
         )}
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {/* Hero amount */}
         <View style={styles.heroBlock}>
@@ -1084,7 +1090,7 @@ export function TransactionDetailScreen() {
             </View>
           </>
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       <ReceiptViewerModal
         visible={receiptViewerOpen}

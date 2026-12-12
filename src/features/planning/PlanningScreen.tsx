@@ -42,7 +42,14 @@ import {
   resolveCategoryIcon,
   resolveChartColor,
 } from '@/features/finance/formatters';
-import { Button, Divider, MoneyText, Surface, Text } from '@/ui/primitives';
+import {
+  Button,
+  Divider,
+  KeyboardAwareScrollView,
+  MoneyText,
+  Surface,
+  Text,
+} from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 function CategoryIconBadge({
@@ -344,10 +351,9 @@ export function PlanningScreen() {
         </View>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {activeTab === 'budgets' ? (
           <>
@@ -1089,7 +1095,7 @@ export function PlanningScreen() {
             )}
           </>
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

@@ -1,20 +1,12 @@
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Cloud, Lock, Mail, ShieldCheck, User as UserIcon } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useFinance } from '@/features/finance/FinanceProvider';
 import { fetchAuthProviderCapabilities } from '@/services/auth';
-import { Button, Surface, Text } from '@/ui/primitives';
+import { Button, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives';
 import { colors, radii, spacing } from '@/ui/tokens';
 
 export function LoginScreen() {
@@ -99,16 +91,12 @@ export function LoginScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
-      <ScrollView
+    <View style={styles.root}>
+      <KeyboardAwareScrollView
         contentContainerStyle={[
           styles.content,
           { paddingTop: insets.top + spacing[3], paddingBottom: insets.bottom + spacing[6] },
         ]}
-        keyboardShouldPersistTaps="handled"
       >
         <View style={styles.topRow}>
           <Pressable
@@ -269,8 +257,8 @@ export function LoginScreen() {
             SQLCipher database. You can claim it into an account later anytime.
           </Text>
         </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
+    </View>
   );
 }
 

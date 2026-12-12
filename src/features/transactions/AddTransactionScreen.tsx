@@ -12,11 +12,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react-native';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  Keyboard,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -45,7 +47,7 @@ import {
   hasAnyReceiptSuggestion,
   type StagedReceipt,
 } from '@/features/receipts/receiptWorkflow';
-import { Button, Surface, Text } from '@/ui/primitives';
+import { Button, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 type EntryMode = 'expense' | 'income' | 'transfer';
@@ -113,6 +115,21 @@ function appendKeypadChar(current: string, key: string, maxFractionDigits: numbe
 
 export function AddTransactionScreen() {
   const router = useRouter();
+  const [softKeyboardOpen, setSoftKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof Keyboard?.addListener !== 'function') {
+      return;
+    }
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => setSoftKeyboardOpen(true));
+    const hideSub = Keyboard.addListener(hideEvent, () => setSoftKeyboardOpen(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
   const params = useLocalSearchParams<{ type?: string; accountId?: string }>();
   const {
     snapshot,
@@ -722,10 +739,9 @@ export function AddTransactionScreen() {
         </Pressable>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {/* Centered Amount Display (interactive input when split mode hides custom keypad) */}
         <View style={styles.amountDisplayWrap}>
@@ -1386,11 +1402,11 @@ export function AddTransactionScreen() {
           placeholderTextColor={colors.text.tertiary}
           style={styles.textInput}
         />
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       {/* Lower thumb zone: custom numeric keypad (single-account) + primary save CTA */}
       <View style={styles.keypadArea}>
-        {!activeSplitMode ? (
+        {!activeSplitMode && !softKeyboardOpen ? (
           <View style={styles.keypadGrid}>
             {KEYPAD_ROWS.map((row, rowIdx) => (
               <View key={rowIdx} style={styles.keypadRow}>

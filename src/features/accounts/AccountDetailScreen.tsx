@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { Uuid } from '@/core/ids';
@@ -23,7 +23,14 @@ import {
   resolveAccountIcon,
 } from '@/features/finance/formatters';
 import type { AccountKind } from '@/domain/transactions';
-import { Button, Divider, MoneyText, Surface, Text } from '@/ui/primitives';
+import {
+  Button,
+  Divider,
+  KeyboardAwareScrollView,
+  MoneyText,
+  Surface,
+  Text,
+} from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 function AccountHeroIcon({ kind, isCreditCard }: { kind: AccountKind; isCreditCard: boolean }) {
@@ -268,10 +275,9 @@ export function AccountDetailScreen() {
         )}
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {/* Hero */}
         <View style={styles.heroBlock}>
@@ -731,7 +737,7 @@ export function AccountDetailScreen() {
             </Pressable>
           </>
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

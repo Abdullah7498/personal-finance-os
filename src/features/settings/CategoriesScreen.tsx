@@ -15,7 +15,7 @@ import type { Uuid } from '@/core/ids';
 import type { CategoryRecord } from '@/data/repositories';
 import { useFinance } from '@/features/finance/FinanceProvider';
 import { resolveCategoryIcon, resolveChartColor } from '@/features/finance/formatters';
-import { Button, Divider, Surface, Text } from '@/ui/primitives';
+import { Button, Divider, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 const COLOR_OPTIONS: readonly { readonly token: string; readonly label: string }[] = [
@@ -190,10 +190,9 @@ export function CategoriesScreen() {
         </View>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {editorMode ? (
           <Surface level="surface2" radius="md" padding={5} style={styles.editorCard}>
@@ -337,7 +336,7 @@ export function CategoriesScreen() {
           Editing a category updates its display name and color across your ledger while keeping all
           existing transaction links intact.
         </Text>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

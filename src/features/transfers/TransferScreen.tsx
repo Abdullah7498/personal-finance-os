@@ -1,8 +1,16 @@
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ArrowDown, ArrowLeftRight, Delete, X } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Keyboard,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { computeImpliedTransferFxRate, getCurrency, parseFxRateString } from '@/core/currency';
@@ -11,7 +19,7 @@ import { createMoney, formatMoneyParts, parseMoneyInput } from '@/core/money';
 import { isValidIsoLocalDate } from '@/core/time';
 import { formatUtcDateToIso, shiftIsoDate } from '@/data/localRuntime';
 import { useFinance } from '@/features/finance/FinanceProvider';
-import { Button, Surface, Text } from '@/ui/primitives';
+import { Button, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 const KEYPAD_ROWS = [
@@ -69,6 +77,21 @@ export function TransferScreen() {
     suggestedAmountMinor?: string;
   }>();
   const { snapshot, createTransfer } = useFinance();
+  const [softKeyboardOpen, setSoftKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof Keyboard?.addListener !== 'function') {
+      return;
+    }
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => setSoftKeyboardOpen(true));
+    const hideSub = Keyboard.addListener(hideEvent, () => setSoftKeyboardOpen(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const activeItems = useMemo(() => snapshot?.accounts ?? [], [snapshot]);
   const initialToId =
@@ -299,10 +322,9 @@ export function TransferScreen() {
         </Pressable>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {/* Centered Amount Hero */}
         <View style={styles.amountHero}>
@@ -525,34 +547,36 @@ export function TransferScreen() {
           Internal transfers move funds between accounts and never count as monthly income or
           spending.
         </Text>
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       {/* Lower thumb zone: numeric keypad + primary CTA */}
       <View style={styles.keypadArea}>
-        <View style={styles.keypadGrid}>
-          {KEYPAD_ROWS.map((row, rowIdx) => (
-            <View key={rowIdx} style={styles.keypadRow}>
-              {row.map((key) => (
-                <Pressable
-                  key={key}
-                  accessibilityRole="button"
-                  accessibilityLabel={key === 'BACKSPACE' ? 'Delete digit' : key}
-                  onPress={() => handleKeypadPress(key)}
-                  style={({ pressed }) => [
-                    styles.keypadKey,
-                    pressed ? styles.keypadKeyPressed : undefined,
-                  ]}
-                >
-                  {key === 'BACKSPACE' ? (
-                    <Delete color={colors.text.primary} size={20} strokeWidth={1.75} />
-                  ) : (
-                    <Text variant="screenTitle">{key}</Text>
-                  )}
-                </Pressable>
-              ))}
-            </View>
-          ))}
-        </View>
+        {!softKeyboardOpen ? (
+          <View style={styles.keypadGrid}>
+            {KEYPAD_ROWS.map((row, rowIdx) => (
+              <View key={rowIdx} style={styles.keypadRow}>
+                {row.map((key) => (
+                  <Pressable
+                    key={key}
+                    accessibilityRole="button"
+                    accessibilityLabel={key === 'BACKSPACE' ? 'Delete digit' : key}
+                    onPress={() => handleKeypadPress(key)}
+                    style={({ pressed }) => [
+                      styles.keypadKey,
+                      pressed ? styles.keypadKeyPressed : undefined,
+                    ]}
+                  >
+                    {key === 'BACKSPACE' ? (
+                      <Delete color={colors.text.primary} size={20} strokeWidth={1.75} />
+                    ) : (
+                      <Text variant="screenTitle">{key}</Text>
+                    )}
+                  </Pressable>
+                ))}
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         <Button
           label={isCardPayoff ? 'Record card payment' : 'Save transfer'}

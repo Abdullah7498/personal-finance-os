@@ -31,7 +31,7 @@ import {
   evaluatePassphraseStrength,
   formatBackupErrorForUser,
 } from '@/features/settings/backupWorkflow';
-import { Button, Divider, Surface, Text } from '@/ui/primitives';
+import { Button, Divider, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 const REPORTING_CURRENCIES: readonly CurrencyCode[] = ['PKR', 'USD', 'EUR', 'GBP', 'AED', 'SAR'];
@@ -208,10 +208,9 @@ export function SettingsScreen() {
         <View style={styles.headerSpacer} />
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {/* User Profile & Cloud Sync */}
         <Surface level="surface1" radius="md" padding={5} style={styles.summaryCard}>
@@ -756,7 +755,7 @@ export function SettingsScreen() {
             Offline-first encrypted SQLite · Schema v4 · Zero cloud upload
           </Text>
         </View>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

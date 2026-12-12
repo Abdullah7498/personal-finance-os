@@ -1,7 +1,15 @@
 import { fireEvent, render } from '@testing-library/react-native';
 import React from 'react';
+import { TextInput } from 'react-native';
 
-import { Button, ListRow, MoneyText, Surface, Text } from '@/ui/primitives';
+import {
+  Button,
+  KeyboardAwareScrollView,
+  ListRow,
+  MoneyText,
+  Surface,
+  Text,
+} from '@/ui/primitives';
 import { colors } from '@/ui/tokens';
 
 describe('UI primitives', () => {
@@ -48,5 +56,16 @@ describe('UI primitives', () => {
     expect(getByText('PKR account')).toBeTruthy();
     expect(getByText('Rs 390,450')).toBeTruthy();
     expect(colors.bg.canvas).toBe('#000000');
+  });
+
+  it('renders KeyboardAwareScrollView with keyboardShouldPersistTaps="handled" for form inputs', async () => {
+    const { getByPlaceholderText, toJSON } = await render(
+      <KeyboardAwareScrollView>
+        <TextInput placeholder="Notes" />
+      </KeyboardAwareScrollView>,
+    );
+    const treeJson = JSON.stringify(toJSON());
+    expect(treeJson).toContain('"keyboardShouldPersistTaps":"handled"');
+    expect(getByPlaceholderText('Notes')).toBeTruthy();
   });
 });

@@ -10,15 +10,7 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { Uuid } from '@/core/ids';
@@ -31,7 +23,14 @@ import {
   formatSectionDateLabel,
   resolveChartColor,
 } from '@/features/finance/formatters';
-import { Button, Divider, MoneyText, Surface, Text } from '@/ui/primitives';
+import {
+  Button,
+  Divider,
+  KeyboardAwareScrollView,
+  MoneyText,
+  Surface,
+  Text,
+} from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -280,10 +279,9 @@ export function GoalDetailScreen() {
         </Pressable>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {/* Hero Progress Card */}
         <Surface level="surface1" radius="md" padding={5} style={styles.heroCard}>
@@ -673,7 +671,7 @@ export function GoalDetailScreen() {
             Delete goal
           </Text>
         </Pressable>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

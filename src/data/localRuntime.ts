@@ -155,6 +155,7 @@ export interface LedgerSnapshot {
   readonly categoriesById: ReadonlyMap<Uuid, CategoryRecord>;
   readonly transactions: readonly StoredTransaction[];
   readonly netWorth: Money;
+  readonly liquidAssets: Money;
   readonly totalAssets: Money;
   readonly totalLiabilities: Money;
   readonly currentMonthKey: string;
@@ -530,6 +531,7 @@ export class LocalFinanceRuntime {
     };
 
     let netWorthMinor = 0n;
+    let liquidAssetsMinor = 0n;
     let totalAssetsMinor = 0n;
     let totalLiabilitiesMinor = 0n;
 
@@ -538,6 +540,13 @@ export class LocalFinanceRuntime {
       if (account.includeInNetWorth) {
         const repMinor = item.reportingBalance.amountMinor;
         netWorthMinor += repMinor;
+        if (
+          account.kind === 'cash' ||
+          account.kind === 'bank' ||
+          account.kind === 'mobile_wallet'
+        ) {
+          liquidAssetsMinor += repMinor;
+        }
         if (item.accountClass === 'liability') {
           if (repMinor < 0n) {
             totalLiabilitiesMinor += -repMinor;
@@ -626,6 +635,7 @@ export class LocalFinanceRuntime {
       categoriesById,
       transactions: Object.freeze(transactions),
       netWorth: createMoney(netWorthMinor, ledger.reportingCurrency),
+      liquidAssets: createMoney(liquidAssetsMinor, ledger.reportingCurrency),
       totalAssets: createMoney(totalAssetsMinor, ledger.reportingCurrency),
       totalLiabilities: createMoney(totalLiabilitiesMinor, ledger.reportingCurrency),
       currentMonthKey,

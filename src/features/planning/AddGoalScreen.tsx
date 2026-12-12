@@ -1,22 +1,14 @@
 import { useRouter } from 'expo-router';
 import { X } from 'lucide-react-native';
 import React, { useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { CurrencyCode } from '@/core/currency';
 import { parseMoneyInput } from '@/core/money';
 import { useFinance } from '@/features/finance/FinanceProvider';
 import { formatCurrencyHint, resolveChartColor } from '@/features/finance/formatters';
-import { Button, Surface, Text } from '@/ui/primitives';
+import { Button, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
 
 const GOAL_CURRENCIES: readonly CurrencyCode[] = ['PKR', 'USD', 'EUR', 'GBP', 'AED', 'SAR'];
@@ -106,10 +98,7 @@ export function AddGoalScreen() {
 
   return (
     <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <View style={styles.flex}>
         {/* Modal Header */}
         <View style={styles.topBar}>
           <Text variant="screenTitle">New savings goal</Text>
@@ -123,10 +112,9 @@ export function AddGoalScreen() {
           </Pressable>
         </View>
 
-        <ScrollView
+        <KeyboardAwareScrollView
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
         >
           <Surface level="surface1" radius="md" padding={5} style={styles.formCard}>
             <View style={styles.fieldGroup}>
@@ -280,8 +268,8 @@ export function AddGoalScreen() {
           </Surface>
 
           <Button label="Create goal" variant="primary" onPress={handleSave} fullWidth />
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardAwareScrollView>
+      </View>
     </SafeAreaView>
   );
 }

@@ -363,4 +363,73 @@ describe('M6 Stage 2 — Credit card liability invariants, account edit/archive,
       cleanup();
     }
   });
+
+  it('keeps liquidAssets untouched on credit card expense and reduces both bank asset and card liability on bill payment transfer', async () => {
+    const { runtime, cleanup } = await createTestRuntime();
+    try {
+      const bank = runtime.createAccountWithOpeningBalance({
+        name: 'Meezan Bank',
+        kind: 'bank',
+        currency: 'PKR',
+        openingBalanceMinor: 100_000_00n,
+      });
+      const card = runtime.createAccountWithOpeningBalance({
+        name: 'HBL Visa',
+        kind: 'credit_card',
+        currency: 'PKR',
+        openingBalanceMinor: 0n,
+        creditLimitMinor: 50_000_00n,
+      });
+      const groceries = runtime
+        .getSnapshot()
+        .categories.find((c) => c.slug === 'expense.groceries')!;
+
+      // 1. Spend Rs 6,000 on the credit card
+      runtime.createCategorizedTransaction({
+        type: 'expense',
+        accountId: card.id,
+        categoryId: groceries.id,
+        amountMinorPositive: 6_000_00n,
+        localDate: '2026-12-12',
+        description: 'Card groceries',
+      });
+
+      const afterPurchase = runtime.getSnapshot();
+      const bankAfterPurchase = afterPurchase.assetAccounts.find((a) => a.account.id === bank.id)!;
+      const cardAfterPurchase = afterPurchase.liabilityAccounts.find(
+        (a) => a.account.id === card.id,
+      )!;
+      expect(bankAfterPurchase.balance.totalBalance.amountMinor).toBe(100_000_00n);
+      expect(afterPurchase.liquidAssets.amountMinor).toBe(100_000_00n);
+      expect(afterPurchase.totalAssets.amountMinor).toBe(100_000_00n);
+      expect(cardAfterPurchase.creditCard!.amountOwed.amountMinor).toBe(6_000_00n);
+      expect(cardAfterPurchase.creditCard!.availableCredit!.amountMinor).toBe(44_000_00n);
+      expect(afterPurchase.totalLiabilities.amountMinor).toBe(6_000_00n);
+      expect(afterPurchase.netWorth.amountMinor).toBe(94_000_00n);
+      expect(afterPurchase.thisMonthCashFlow.totalExpense.amountMinor).toBe(6_000_00n);
+
+      // 2. Pay the Rs 6,000 credit card bill from Meezan Bank via internal transfer
+      runtime.createTransfer({
+        fromAccountId: bank.id,
+        toAccountId: card.id,
+        outAmountMinorPositive: 6_000_00n,
+        localDate: '2026-12-12',
+        description: 'HBL Visa bill payment',
+      });
+
+      const afterPayoff = runtime.getSnapshot();
+      const bankAfterPayoff = afterPayoff.assetAccounts.find((a) => a.account.id === bank.id)!;
+      const cardAfterPayoff = afterPayoff.liabilityAccounts.find((a) => a.account.id === card.id)!;
+      expect(bankAfterPayoff.balance.totalBalance.amountMinor).toBe(94_000_00n);
+      expect(afterPayoff.liquidAssets.amountMinor).toBe(94_000_00n);
+      expect(cardAfterPayoff.creditCard!.amountOwed.amountMinor).toBe(0n);
+      expect(cardAfterPayoff.creditCard!.availableCredit!.amountMinor).toBe(50_000_00n);
+      expect(afterPayoff.totalLiabilities.amountMinor).toBe(0n);
+      expect(afterPayoff.netWorth.amountMinor).toBe(94_000_00n);
+      // Bill payment transfer must not count as a second expense
+      expect(afterPayoff.thisMonthCashFlow.totalExpense.amountMinor).toBe(6_000_00n);
+    } finally {
+      cleanup();
+    }
+  });
 });

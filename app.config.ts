@@ -22,6 +22,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     backgroundColor: '#000000',
     allowBackup: false,
     predictiveBackGestureEnabled: false,
+    softwareKeyboardLayoutMode: 'resize',
     adaptiveIcon: {
       backgroundColor: '#000000',
       foregroundImage: './assets/images/adaptive-icon-foreground.png',

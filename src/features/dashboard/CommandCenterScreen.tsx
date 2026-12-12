@@ -70,6 +70,8 @@ export function CommandCenterScreen() {
   }
 
   const netWorthDisplay = formatMoneyForDisplay(snapshot.netWorth);
+  const liquidAssetsDisplay = formatMoneyForDisplay(snapshot.liquidAssets);
+  const liabilitiesDisplay = formatMoneyForDisplay(snapshot.totalLiabilities);
   const monthNetDisplay = formatMoneyForDisplay(snapshot.thisMonthCashFlow.netCashFlow);
   const monthInDisplay = formatMoneyForDisplay(snapshot.thisMonthCashFlow.totalIncome);
   const monthOutDisplay = formatMoneyForDisplay(snapshot.thisMonthCashFlow.totalExpense);
@@ -152,7 +154,7 @@ export function CommandCenterScreen() {
         {/* Hero Net Worth — floats directly on pure #000000 AMOLED canvas */}
         <View style={styles.heroBlock}>
           <Text variant="subhead" tone="secondary">
-            Total balance
+            Net worth
           </Text>
           <MoneyText
             variant="balanceHero"
@@ -183,6 +185,37 @@ export function CommandCenterScreen() {
               </Text>
             )}
           </View>
+          {hasAccounts ? (
+            <View style={styles.heroSplitRow}>
+              <View style={styles.heroSplitItem}>
+                <Text variant="caption" tone="tertiary">
+                  Cash & Bank
+                </Text>
+                <MoneyText
+                  variant="subhead"
+                  kind="neutral"
+                  currencyLabel={liquidAssetsDisplay.currencyLabel}
+                  majorFormatted={liquidAssetsDisplay.majorFormatted}
+                  minorFormatted={liquidAssetsDisplay.minorFormatted}
+                  privacyHidden={privacyHidden}
+                />
+              </View>
+              <View style={styles.heroSplitDivider} />
+              <View style={styles.heroSplitItem}>
+                <Text variant="caption" tone="tertiary">
+                  Card & Debt
+                </Text>
+                <MoneyText
+                  variant="subhead"
+                  kind={snapshot.totalLiabilities.amountMinor > 0n ? 'expense' : 'neutral'}
+                  currencyLabel={liabilitiesDisplay.currencyLabel}
+                  majorFormatted={liabilitiesDisplay.majorFormatted}
+                  minorFormatted={liabilitiesDisplay.minorFormatted}
+                  privacyHidden={privacyHidden}
+                />
+              </View>
+            </View>
+          ) : null}
         </View>
 
         {/* Quick action pills */}
@@ -637,6 +670,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing[2],
     marginTop: spacing[1],
+  },
+  heroSplitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[4],
+    marginTop: spacing[2],
+    paddingTop: spacing[2],
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border.hairline,
+  },
+  heroSplitItem: {
+    gap: 2,
+  },
+  heroSplitDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 26,
+    backgroundColor: colors.border.hairline,
   },
   quickActionRow: {
     flexDirection: 'row',
