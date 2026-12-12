@@ -69,6 +69,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     './plugins/withAndroidBackupExclusion',
     './plugins/withAndroidMlKitOcr',
     './plugins/withAndroidBalanceWidget',
+    './plugins/withAndroidReleaseSigning',
   ],
   experiments: {
     typedRoutes: true,
