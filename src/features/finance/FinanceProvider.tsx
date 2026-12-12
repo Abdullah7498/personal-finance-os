@@ -17,6 +17,7 @@ import type { CurrencyCode } from '@/core/currency';
 import type { Uuid } from '@/core/ids';
 import { createExpoSqliteDriver } from '@/data/db/expoDriver';
 import {
+  deriveSnapshotBudgetSummary,
   openLocalFinanceRuntime,
   type AccountKind,
   type LedgerSnapshot,
@@ -70,6 +71,11 @@ import {
   expoRandomBytes,
   ExpoSecureKeyStore,
 } from '@/services/security';
+import {
+  buildWidgetDisplaySnapshot,
+  defaultWidgetBridge,
+  type WidgetBridge,
+} from '@/services/widgets';
 
 export interface CreateAccountParams {
   readonly name: string;
@@ -223,6 +229,8 @@ export interface FinanceProviderProps {
   readonly backupDeps?: BackupWorkflowDeps;
   /** Optional custom receipt picker/storage/OCR dependencies for automated tests. */
   readonly receiptDeps?: ReceiptWorkflowDeps;
+  /** Optional custom Home-Screen Widget bridge for automated tests. */
+  readonly widgetBridge?: WidgetBridge;
 }
 
 async function defaultOpenRuntime(): Promise<LocalFinanceRuntime> {
@@ -240,6 +248,7 @@ export function FinanceProvider({
   runtimeFactory,
   backupDeps,
   receiptDeps,
+  widgetBridge,
 }: FinanceProviderProps) {
   const runtimeRef = useRef<LocalFinanceRuntime | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -294,6 +303,28 @@ export function FinanceProvider({
       }
     };
   }, [runtimeFactory, bootAttempt]);
+
+  // Push minimal, privacy-aware display snapshot to Home-Screen Widgets on every state/privacy update
+  useEffect(() => {
+    if (!snapshot) {
+      return;
+    }
+    const activeBridge = widgetBridge ?? defaultWidgetBridge;
+    const budgetSummary = snapshot.monthlyBudget
+      ? deriveSnapshotBudgetSummary(snapshot, snapshot.currentMonthKey)
+      : null;
+    const widgetPayload = buildWidgetDisplaySnapshot({
+      ledgerName: snapshot.ledger.name,
+      currentMonthKey: snapshot.currentMonthKey,
+      netWorth: snapshot.netWorth,
+      monthMoneyIn: snapshot.thisMonthCashFlow.totalIncome,
+      monthMoneyOut: snapshot.thisMonthCashFlow.totalExpense,
+      budgetSummary,
+      privacyHidden,
+      isEmpty: snapshot.accounts.length === 0 && snapshot.transactions.length === 0,
+    });
+    void activeBridge.pushSnapshot(widgetPayload);
+  }, [snapshot, privacyHidden, widgetBridge]);
 
   const requireRuntime = useCallback((): LocalFinanceRuntime => {
     if (!runtimeRef.current) {
@@ -693,13 +724,19 @@ export function FinanceProvider({
         consentDecision,
         deps: backupDeps,
       });
-      if (outcome.executed && receiptUrisBeforeReset.length > 0) {
-        await cleanupReceiptFiles(receiptUrisBeforeReset, receiptDeps);
+      if (outcome.executed) {
+        if (receiptUrisBeforeReset.length > 0) {
+          await cleanupReceiptFiles(receiptUrisBeforeReset, receiptDeps);
+        }
+        const activeBridge = widgetBridge ?? defaultWidgetBridge;
+        await activeBridge.clearSnapshot();
       }
-      setSnapshot(rt.getSnapshot());
+      const nextSnap = rt.getSnapshot();
+      setSnapshot(nextSnap);
+      setPrivacyHidden(nextSnap.preferences.privacyHideAmountsDefault);
       return outcome;
     },
-    [requireRuntime, backupDeps, receiptDeps],
+    [requireRuntime, backupDeps, receiptDeps, widgetBridge],
   );
 
   const value = useMemo<FinanceContextValue>(
