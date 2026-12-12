@@ -46,6 +46,7 @@ import {
   type TransactionType,
 } from '@/domain/transactions';
 import {
+  type DbIdentity,
   openEncryptedDatabase,
   type DatabaseFileInspector,
   type EncryptedDatabaseHandle,
@@ -186,6 +187,7 @@ export interface TransactionFilterState {
 }
 
 export interface OpenLocalFinanceRuntimeOptions {
+  readonly identity?: DbIdentity;
   readonly driverFactory: SqlDriverFactory;
   readonly keyStore: SecureKeyStore;
   readonly fileInspector: DatabaseFileInspector;
@@ -1649,7 +1651,7 @@ export async function openLocalFinanceRuntime(
 ): Promise<LocalFinanceRuntime> {
   const nowMs = options.nowMs ?? (() => Date.now());
   const db = await openEncryptedDatabase({
-    identity: { mode: 'local' },
+    identity: options.identity ?? { mode: 'local' },
     driverFactory: options.driverFactory,
     keyStore: options.keyStore,
     fileInspector: options.fileInspector,

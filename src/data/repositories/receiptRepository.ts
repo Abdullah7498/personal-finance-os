@@ -263,6 +263,42 @@ export class ReceiptRepository {
     return this.ctx.driver.getAll<RawReceiptRow>(sql, [ledgerId]).map(mapRow);
   }
 
+  updateStoragePath(ledgerId: Uuid, receiptId: Uuid, storagePath: string): ReceiptRecord | null {
+    return this.ctx.driver.withImmediateTransaction(() => {
+      const existing = this.getById(ledgerId, receiptId, { includeDeleted: false });
+      if (!existing) {
+        return null;
+      }
+      const now = this.ctx.nowMs();
+      const mutationId = this.ctx.nextUuid();
+      const hlc = tickPersistedHlc(this.ctx);
+      this.ctx.driver.run(
+        `UPDATE receipts SET storage_path = ?, updated_at = ?, last_mutation_id = ?
+         WHERE ledger_id = ? AND id = ? AND deleted_at IS NULL;`,
+        [storagePath, now, mutationId, ledgerId, receiptId],
+      );
+      if (this.outbox) {
+        this.outbox.enqueue({
+          mutationId,
+          scopeType: 'ledger',
+          scopeId: ledgerId,
+          entity: 'receipt',
+          entityId: receiptId,
+          op: 'upsert',
+          baseVersion: existing.version,
+          hlc,
+          changedFields: ['storage_path'],
+          payload: {
+            ledger_id: ledgerId,
+            storage_path: storagePath,
+            updated_at: new Date(now).toISOString(),
+          },
+        });
+      }
+      return this.getById(ledgerId, receiptId, { includeDeleted: true });
+    });
+  }
+
   softDelete(ledgerId: Uuid, receiptId: Uuid): ReceiptRecord | null {
     return this.ctx.driver.withImmediateTransaction(() => {
       const existing = this.getById(ledgerId, receiptId, { includeDeleted: true });

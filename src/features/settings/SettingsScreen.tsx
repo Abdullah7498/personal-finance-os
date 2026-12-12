@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
 import {
   ChevronLeft,
   ChevronRight,
@@ -53,11 +53,47 @@ export function SettingsScreen() {
     updateLedgerPreferences,
     setPrivacyHideAmountsDefault,
     resetLocalLedgerWithSafetyBackup,
+    authIdentity,
+    isAuthenticated,
+    syncStatus,
+    pendingOutboxCount,
+    syncErrorMessage,
+    unclaimedLocalLedger,
+    signOut,
+    syncNow,
+    claimLocalOfflineLedger,
+    dismissClaimPrompt,
+    deleteCloudAccount,
   } = useFinance();
 
   const [editingLedgerName, setEditingLedgerName] = useState(false);
   const [ledgerNameInput, setLedgerNameInput] = useState('');
   const [prefsError, setPrefsError] = useState<string | null>(null);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleteTypedText, setDeleteTypedText] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteFeedback, setDeleteFeedback] = useState<string | null>(null);
+  const [claimBusy, setClaimBusy] = useState(false);
+
+  const initials = (() => {
+    const src = authIdentity?.displayName || authIdentity?.email || 'PF';
+    const parts = src
+      .trim()
+      .split(/[\s@._-]+/)
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0]?.[0] ?? 'P'}${parts[1]?.[0] ?? 'F'}`.toUpperCase();
+    }
+    return src.slice(0, 2).toUpperCase();
+  })();
+
+  const syncLabel = (() => {
+    if (!isAuthenticated) return 'Local-Only';
+    if (syncStatus === 'syncing') return 'Syncing...';
+    if (pendingOutboxCount > 0) return `Offline — ${pendingOutboxCount} changes queued`;
+    if (syncStatus === 'offline') return 'Offline — All changes saved locally';
+    return 'Synced';
+  })();
   const [prefsNotice, setPrefsNotice] = useState<string | null>(null);
 
   // Guarded reset panel state (strictly behind M4-A runWithDestructiveExportGate)
@@ -177,6 +213,152 @@ export function SettingsScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        {/* User Profile & Cloud Sync */}
+        <Surface level="surface1" radius="md" padding={5} style={styles.summaryCard}>
+          {isAuthenticated && authIdentity ? (
+            <>
+              <View style={styles.summaryTopRow}>
+                <View style={styles.avatarCircle}>
+                  <Text variant="sectionTitle" tone="accent">
+                    {initials}
+                  </Text>
+                </View>
+                <View style={styles.summaryCopy}>
+                  <Text variant="sectionTitle">
+                    {authIdentity.displayName || authIdentity.email || 'Cloud Account'}
+                  </Text>
+                  {authIdentity.email ? (
+                    <Text variant="caption" tone="secondary">
+                      {authIdentity.email}
+                    </Text>
+                  ) : null}
+                  <Text variant="caption" tone={pendingOutboxCount > 0 ? 'secondary' : 'accent'}>
+                    {syncLabel}
+                  </Text>
+                </View>
+              </View>
+
+              {syncErrorMessage ? (
+                <Text variant="caption" tone="secondary">
+                  {syncErrorMessage}
+                </Text>
+              ) : null}
+
+              {unclaimedLocalLedger?.hasUnclaimedData ? (
+                <Surface level="surface2" radius="md" padding={4} style={styles.claimBanner}>
+                  <Text variant="caption" tone="accent">
+                    UNCLAIMED OFFLINE LEDGER DETECTED
+                  </Text>
+                  <Text variant="body" tone="secondary">
+                    Found {unclaimedLocalLedger.accountCount} account(s) and{' '}
+                    {unclaimedLocalLedger.transactionCount} transaction(s) in your offline vault.
+                  </Text>
+                  <View style={styles.resetActions}>
+                    <Button
+                      label={
+                        claimBusy ? 'Claiming...' : 'Claim local offline ledger into my account'
+                      }
+                      onPress={() => {
+                        setClaimBusy(true);
+                        void claimLocalOfflineLedger().finally(() => setClaimBusy(false));
+                      }}
+                      disabled={claimBusy}
+                    />
+                    <Button
+                      label="Keep separate"
+                      variant="ghost"
+                      onPress={() => void dismissClaimPrompt()}
+                      disabled={claimBusy}
+                    />
+                  </View>
+                </Surface>
+              ) : null}
+
+              <View style={styles.resetActions}>
+                <Button
+                  label={syncStatus === 'syncing' ? 'Syncing...' : 'Sync Now'}
+                  variant="secondary"
+                  onPress={() => void syncNow()}
+                  disabled={syncStatus === 'syncing'}
+                />
+                <Button label="Sign Out" variant="ghost" onPress={() => void signOut()} />
+                <Button
+                  label="Delete Cloud Account"
+                  variant="ghost"
+                  onPress={() => {
+                    setDeleteConfirmOpen((v) => !v);
+                    setDeleteFeedback(null);
+                  }}
+                />
+              </View>
+
+              {deleteConfirmOpen ? (
+                <Surface level="surface2" radius="md" padding={4} style={styles.claimBanner}>
+                  <Text variant="caption" tone="danger">
+                    PERMANENT CLOUD ACCOUNT DELETION
+                  </Text>
+                  <Text variant="body" tone="secondary">
+                    Type DELETE to permanently delete your cloud account and sole-owner cloud
+                    ledgers.
+                  </Text>
+                  <TextInput
+                    value={deleteTypedText}
+                    onChangeText={setDeleteTypedText}
+                    placeholder="Type DELETE"
+                    placeholderTextColor={colors.text.tertiary}
+                    style={styles.deleteInput}
+                    autoCapitalize="characters"
+                  />
+                  {deleteFeedback ? (
+                    <Text variant="caption" tone="danger">
+                      {deleteFeedback}
+                    </Text>
+                  ) : null}
+                  <Button
+                    label={deleteBusy ? 'Deleting...' : 'Confirm Delete Cloud Account'}
+                    variant="secondary"
+                    disabled={deleteBusy || deleteTypedText.trim() !== 'DELETE'}
+                    onPress={() => {
+                      setDeleteBusy(true);
+                      setDeleteFeedback(null);
+                      void deleteCloudAccount()
+                        .then((res) => {
+                          if (!res.ok) {
+                            setDeleteFeedback(res.message ?? 'Deletion failed.');
+                          } else {
+                            setDeleteConfirmOpen(false);
+                            setDeleteTypedText('');
+                          }
+                        })
+                        .finally(() => setDeleteBusy(false));
+                    }}
+                  />
+                </Surface>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <View style={styles.summaryTopRow}>
+                <View style={styles.avatarCircle}>
+                  <Text variant="sectionTitle" tone="accent">
+                    LO
+                  </Text>
+                </View>
+                <View style={styles.summaryCopy}>
+                  <Text variant="sectionTitle">Local-Only Vault</Text>
+                  <Text variant="caption" tone="secondary">
+                    Encrypted on this device. Sign in to back up and sync receipts & ledgers.
+                  </Text>
+                </View>
+              </View>
+              <Button
+                label="Sign In or Create Account"
+                onPress={() => router.push('/auth/login' as Href)}
+              />
+            </>
+          )}
+        </Surface>
+
         {/* Local Encrypted Ledger Summary */}
         <Surface level="surface1" radius="md" padding={5} style={styles.summaryCard}>
           <View style={styles.summaryTopRow}>
@@ -805,5 +987,30 @@ const styles = StyleSheet.create({
   },
   tabularText: {
     fontVariant: ['tabular-nums'],
+  },
+  avatarCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent.subtle,
+    borderWidth: 1,
+    borderColor: colors.accent.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  claimBanner: {
+    gap: spacing[2],
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.hairline,
+  },
+  deleteInput: {
+    backgroundColor: colors.bg.canvas,
+    color: colors.text.primary,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.hairline,
+    paddingHorizontal: spacing[3],
+    paddingVertical: spacing[2],
+    fontSize: 14,
   },
 });

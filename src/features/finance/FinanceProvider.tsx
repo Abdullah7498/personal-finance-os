@@ -13,8 +13,11 @@ import React, {
   type ReactNode,
 } from 'react';
 
+import { AppState, Linking } from 'react-native';
+
 import type { CurrencyCode } from '@/core/currency';
-import type { Uuid } from '@/core/ids';
+import { assertUuid, type Uuid } from '@/core/ids';
+import type { DbIdentity } from '@/data/db';
 import { createExpoSqliteDriver } from '@/data/db/expoDriver';
 import {
   deriveSnapshotBudgetSummary,
@@ -63,7 +66,31 @@ import {
   type DecryptedBackupPreview,
   type SavedBackupListItem,
 } from '@/features/settings/backupWorkflow';
+import {
+  callDeleteAccountEdgeFunction,
+  completeOAuthCallback,
+  extractAuthIdentity,
+  getOrCreateStableDeviceId,
+  getSupabaseClient,
+  hasHandledClaimPrompt,
+  loadStoredAuthIdentity,
+  markClaimPromptHandled,
+  saveStoredAuthIdentity,
+  signInWithEmail,
+  signOutPreservingLocalData,
+  signUpWithEmail,
+  startGoogleOAuthPkce,
+  type AuthActionResult,
+  type DeleteAccountResult,
+  type StoredAuthIdentity,
+} from '@/services/auth';
 import { logger } from '@/lib/logger';
+import {
+  claimLocalLedgerIntoRuntime,
+  inspectUnclaimedLocalLedger,
+  runBidirectionalSync,
+  type LocalUnclaimedLedgerSummary,
+} from '@/sync';
 import type {
   BackupSnapshotV1,
   DestructiveGateResult,
@@ -206,6 +233,28 @@ export interface FinanceContextValue {
     passphrase: string,
     consentDecision: ExportConsentDecision,
   ) => Promise<DestructiveGateResult<{ readonly safetyBackupFileName: string }>>;
+  readonly authIdentity: StoredAuthIdentity | null;
+  readonly isAuthenticated: boolean;
+  readonly syncStatus: 'local_only' | 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+  readonly pendingOutboxCount: number;
+  readonly lastSyncedAtMs: number | null;
+  readonly syncErrorMessage: string | null;
+  readonly unclaimedLocalLedger: LocalUnclaimedLedgerSummary | null;
+  readonly signInWithEmail: (email: string, password: string) => Promise<AuthActionResult>;
+  readonly signUpWithEmail: (
+    email: string,
+    password: string,
+    displayName?: string,
+  ) => Promise<AuthActionResult>;
+  readonly signInWithGoogle: () => Promise<{
+    readonly ok: boolean;
+    readonly errorMessage?: string;
+  }>;
+  readonly signOut: () => Promise<void>;
+  readonly syncNow: () => Promise<void>;
+  readonly claimLocalOfflineLedger: () => Promise<void>;
+  readonly dismissClaimPrompt: () => Promise<void>;
+  readonly deleteCloudAccount: () => Promise<DeleteAccountResult>;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -222,8 +271,11 @@ export interface FinanceProviderProps {
   readonly widgetBridge?: WidgetBridge;
 }
 
-async function defaultOpenRuntime(): Promise<LocalFinanceRuntime> {
+async function defaultOpenRuntime(
+  identity: DbIdentity = { mode: 'local' },
+): Promise<LocalFinanceRuntime> {
   return openLocalFinanceRuntime({
+    identity,
     driverFactory: createExpoSqliteDriver,
     keyStore: new ExpoSecureKeyStore(),
     fileInspector: new ExpoDatabaseFileInspector(),
@@ -245,6 +297,74 @@ export function FinanceProvider({
   const [snapshot, setSnapshot] = useState<LedgerSnapshot | null>(null);
   const [privacyHidden, setPrivacyHidden] = useState(false);
   const [bootAttempt, setBootAttempt] = useState(0);
+  const [authIdentity, setAuthIdentity] = useState<StoredAuthIdentity | null>(null);
+  const authIdentityRef = useRef<StoredAuthIdentity | null>(null);
+  const [syncStatus, setSyncStatus] = useState<
+    'local_only' | 'idle' | 'syncing' | 'synced' | 'offline' | 'error'
+  >('local_only');
+  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
+  const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number | null>(null);
+  const [syncErrorMessage, setSyncErrorMessage] = useState<string | null>(null);
+  const [unclaimedLocalLedger, setUnclaimedLocalLedger] =
+    useState<LocalUnclaimedLedgerSummary | null>(null);
+  const syncInFlightRef = useRef(false);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const runSyncCycle = useCallback(async () => {
+    const rt = runtimeRef.current;
+    const identity = authIdentityRef.current;
+    const supabase = getSupabaseClient();
+    if (!rt || !identity || !supabase || syncInFlightRef.current) {
+      return;
+    }
+
+    syncInFlightRef.current = true;
+    setSyncStatus('syncing');
+    setSyncErrorMessage(null);
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        setSyncStatus('offline');
+        return;
+      }
+
+      const deviceId = await getOrCreateStableDeviceId();
+      const result = await runBidirectionalSync({
+        supabase,
+        runtime: rt,
+        userId: identity.userId,
+        accessToken,
+        deviceId,
+      });
+
+      setSnapshot(rt.getSnapshot());
+      setPendingOutboxCount(result.remainingOutboxCount);
+      setLastSyncedAtMs(result.syncedAtMs);
+      setSyncStatus(result.remainingOutboxCount > 0 ? 'offline' : 'synced');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sync right now.';
+      logger.warn('finance.sync', 'sync_cycle_failed', { message: msg });
+      setPendingOutboxCount(rt.outboxRepo.countPending());
+      setSyncErrorMessage(msg);
+      setSyncStatus('offline');
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  }, []);
+
+  const scheduleSync = useCallback(() => {
+    if (!authIdentityRef.current || runtimeFactory) {
+      return;
+    }
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = setTimeout(() => {
+      void runSyncCycle();
+    }, 1500);
+  }, [runSyncCycle, runtimeFactory]);
 
   useEffect(() => {
     let cancelled = false;
@@ -253,7 +373,24 @@ export function FinanceProvider({
       setStatus('loading');
       setErrorMessage(null);
       try {
-        const openFn = runtimeFactory ?? defaultOpenRuntime;
+        let identity: StoredAuthIdentity | null = authIdentityRef.current;
+        if (!runtimeFactory && !identity) {
+          identity = await loadStoredAuthIdentity();
+          if (cancelled) {
+            return;
+          }
+          authIdentityRef.current = identity;
+          setAuthIdentity(identity);
+        }
+
+        const openFn = runtimeFactory
+          ? runtimeFactory
+          : () =>
+              defaultOpenRuntime(
+                identity
+                  ? { mode: 'user', userId: assertUuid(identity.userId) }
+                  : { mode: 'local' },
+              );
         const runtime = await openFn();
         if (cancelled) {
           runtime.close();
@@ -263,7 +400,32 @@ export function FinanceProvider({
         const initialSnap = runtime.getSnapshot();
         setSnapshot(initialSnap);
         setPrivacyHidden(initialSnap.preferences.privacyHideAmountsDefault);
+        const pending = runtime.outboxRepo.countPending();
+        setPendingOutboxCount(pending);
         setStatus('ready');
+
+        if (!runtimeFactory && identity) {
+          setSyncStatus(pending > 0 ? 'idle' : 'synced');
+          const alreadyHandled = await hasHandledClaimPrompt(identity.userId);
+          if (!alreadyHandled && !cancelled) {
+            const summary = await inspectUnclaimedLocalLedger({
+              driverFactory: createExpoSqliteDriver,
+              keyStore: new ExpoSecureKeyStore(),
+              fileInspector: new ExpoDatabaseFileInspector(),
+              randomBytes: expoRandomBytes,
+              requireSqlCipher: true,
+            });
+            if (!cancelled && summary.hasUnclaimedData) {
+              setUnclaimedLocalLedger(summary);
+            }
+          }
+          if (!cancelled) {
+            void runSyncCycle();
+          }
+        } else {
+          setSyncStatus('local_only');
+          setUnclaimedLocalLedger(null);
+        }
       } catch (err) {
         if (cancelled) {
           return;
@@ -282,6 +444,10 @@ export function FinanceProvider({
 
     return () => {
       cancelled = true;
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
       if (runtimeRef.current) {
         try {
           runtimeRef.current.close();
@@ -291,7 +457,70 @@ export function FinanceProvider({
         runtimeRef.current = null;
       }
     };
-  }, [runtimeFactory, bootAttempt]);
+  }, [runtimeFactory, bootAttempt, runSyncCycle]);
+
+  // Connectivity & AppState-gated Supabase auto-refresh + PKCE deep-link handler
+  useEffect(() => {
+    if (runtimeFactory) {
+      return;
+    }
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      return;
+    }
+
+    const handleAppState = async (state: string) => {
+      if (state === 'active') {
+        const { data } = await supabase.auth.getSession();
+        if (data.session) {
+          void supabase.auth.startAutoRefresh();
+          if (authIdentityRef.current) {
+            void runSyncCycle();
+          }
+        }
+      } else {
+        void supabase.auth.stopAutoRefresh();
+      }
+    };
+
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      void handleAppState(nextState);
+    });
+
+    const linkSub = Linking.addEventListener('url', ({ url }) => {
+      if (url.startsWith('pfos://auth/callback')) {
+        void completeOAuthCallback(url).then((res) => {
+          if (res.ok && res.user) {
+            const nextId = extractAuthIdentity(res.user);
+            if (nextId) {
+              authIdentityRef.current = nextId;
+              setAuthIdentity(nextId);
+              setBootAttempt((n) => n + 1);
+            }
+          }
+        });
+      }
+    });
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_IN' && session?.user) {
+        const nextId = extractAuthIdentity(session.user);
+        if (nextId && nextId.userId !== authIdentityRef.current?.userId) {
+          void saveStoredAuthIdentity(nextId);
+          authIdentityRef.current = nextId;
+          setAuthIdentity(nextId);
+          setBootAttempt((n) => n + 1);
+        }
+      }
+    });
+
+    return () => {
+      appSub.remove();
+      linkSub.remove();
+      authSub.subscription.unsubscribe();
+      void supabase.auth.stopAutoRefresh();
+    };
+  }, [runtimeFactory, runSyncCycle]);
 
   // Push minimal, privacy-aware display snapshot to Home-Screen Widgets on every state/privacy update
   useEffect(() => {
@@ -325,8 +554,13 @@ export function FinanceProvider({
   const refresh = useCallback(() => {
     if (runtimeRef.current) {
       setSnapshot(runtimeRef.current.getSnapshot());
+      const pending = runtimeRef.current.outboxRepo.countPending();
+      setPendingOutboxCount(pending);
+      if (authIdentityRef.current && pending > 0) {
+        scheduleSync();
+      }
     }
-  }, []);
+  }, [scheduleSync]);
 
   const retryOpen = useCallback(() => {
     setBootAttempt((n) => n + 1);
@@ -728,6 +962,115 @@ export function FinanceProvider({
     [requireRuntime, backupDeps, receiptDeps, widgetBridge],
   );
 
+  const signInWithEmailAction = useCallback(
+    async (email: string, password: string): Promise<AuthActionResult> => {
+      const res = await signInWithEmail(email, password);
+      if (res.ok && res.user) {
+        const nextId = extractAuthIdentity(res.user);
+        if (nextId) {
+          authIdentityRef.current = nextId;
+          setAuthIdentity(nextId);
+          setBootAttempt((n) => n + 1);
+        }
+      }
+      return res;
+    },
+    [],
+  );
+
+  const signUpWithEmailAction = useCallback(
+    async (email: string, password: string, displayName?: string): Promise<AuthActionResult> => {
+      const res = await signUpWithEmail(email, password, displayName);
+      if (res.ok && res.user && !res.needsEmailConfirmation) {
+        const nextId = extractAuthIdentity(res.user);
+        if (nextId) {
+          authIdentityRef.current = nextId;
+          setAuthIdentity(nextId);
+          setBootAttempt((n) => n + 1);
+        }
+      }
+      return res;
+    },
+    [],
+  );
+
+  const signInWithGoogleAction = useCallback(async () => {
+    const res = await startGoogleOAuthPkce();
+    if (!res.ok || !res.url) {
+      return { ok: false, errorMessage: res.errorMessage };
+    }
+    await Linking.openURL(res.url);
+    return { ok: true };
+  }, []);
+
+  const signOutAction = useCallback(async () => {
+    await signOutPreservingLocalData();
+    authIdentityRef.current = null;
+    setAuthIdentity(null);
+    setUnclaimedLocalLedger(null);
+    setLastSyncedAtMs(null);
+    setSyncErrorMessage(null);
+    setSyncStatus('local_only');
+    setBootAttempt((n) => n + 1);
+  }, []);
+
+  const claimLocalOfflineLedger = useCallback(async () => {
+    const rt = requireRuntime();
+    const identity = authIdentityRef.current;
+    if (!identity) {
+      return;
+    }
+    await claimLocalLedgerIntoRuntime({
+      localRuntimeOptions: {
+        driverFactory: createExpoSqliteDriver,
+        keyStore: new ExpoSecureKeyStore(),
+        fileInspector: new ExpoDatabaseFileInspector(),
+        randomBytes: expoRandomBytes,
+        requireSqlCipher: true,
+      },
+      targetRuntime: rt,
+    });
+    await markClaimPromptHandled(identity.userId, 'claimed');
+    setUnclaimedLocalLedger(null);
+    setSnapshot(rt.getSnapshot());
+    setPendingOutboxCount(rt.outboxRepo.countPending());
+    void runSyncCycle();
+  }, [requireRuntime, runSyncCycle]);
+
+  const dismissClaimPrompt = useCallback(async () => {
+    const identity = authIdentityRef.current;
+    if (identity) {
+      await markClaimPromptHandled(identity.userId, 'dismissed');
+    }
+    setUnclaimedLocalLedger(null);
+  }, []);
+
+  const deleteCloudAccountAction = useCallback(async (): Promise<DeleteAccountResult> => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      return { ok: false, code: 'NOT_CONFIGURED', message: 'Supabase is not configured.' };
+    }
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) {
+      return {
+        ok: false,
+        code: 'NO_SESSION',
+        message: 'Please sign in again before deleting your cloud account.',
+      };
+    }
+    const res = await callDeleteAccountEdgeFunction(token);
+    if (res.ok) {
+      await signOutPreservingLocalData();
+      authIdentityRef.current = null;
+      setAuthIdentity(null);
+      setUnclaimedLocalLedger(null);
+      setSyncStatus('local_only');
+      setBootAttempt((n) => n + 1);
+    }
+    return res;
+  }, []);
+
   const value = useMemo<FinanceContextValue>(
     () => ({
       status,
@@ -773,6 +1116,21 @@ export function FinanceProvider({
       previewEncryptedBackup,
       restoreEncryptedBackup,
       resetLocalLedgerWithSafetyBackup,
+      authIdentity,
+      isAuthenticated: authIdentity !== null,
+      syncStatus,
+      pendingOutboxCount,
+      lastSyncedAtMs,
+      syncErrorMessage,
+      unclaimedLocalLedger,
+      signInWithEmail: signInWithEmailAction,
+      signUpWithEmail: signUpWithEmailAction,
+      signInWithGoogle: signInWithGoogleAction,
+      signOut: signOutAction,
+      syncNow: runSyncCycle,
+      claimLocalOfflineLedger,
+      dismissClaimPrompt,
+      deleteCloudAccount: deleteCloudAccountAction,
     }),
     [
       status,
@@ -818,6 +1176,20 @@ export function FinanceProvider({
       previewEncryptedBackup,
       restoreEncryptedBackup,
       resetLocalLedgerWithSafetyBackup,
+      authIdentity,
+      syncStatus,
+      pendingOutboxCount,
+      lastSyncedAtMs,
+      syncErrorMessage,
+      unclaimedLocalLedger,
+      signInWithEmailAction,
+      signUpWithEmailAction,
+      signInWithGoogleAction,
+      signOutAction,
+      runSyncCycle,
+      claimLocalOfflineLedger,
+      dismissClaimPrompt,
+      deleteCloudAccountAction,
     ],
   );
 

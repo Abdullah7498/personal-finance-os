@@ -43,3 +43,8 @@ verify_enabled = false
 # Standard gateway JWT verification enabled; Edge Function ALSO performs independent
 # ES256 JWKS signature verification + GoTrue live session-revocation check + auth_time/amr/aal policy.
 verify_jwt = true
+
+[functions.receipt-presign]
+# Standard gateway JWT verification enabled; Edge Function ALSO performs independent
+# ES256 JWKS signature verification + GoTrue live session-revocation check + ledger ownership check.
+verify_jwt = true

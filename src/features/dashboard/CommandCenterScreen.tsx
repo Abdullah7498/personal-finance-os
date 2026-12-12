@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -31,8 +31,18 @@ import { colors, layout, radii, spacing } from '@/ui/tokens';
 
 export function CommandCenterScreen() {
   const router = useRouter();
-  const { status, errorMessage, snapshot, privacyHidden, togglePrivacy, retryOpen, loadDemoData } =
-    useFinance();
+  const {
+    status,
+    errorMessage,
+    snapshot,
+    privacyHidden,
+    togglePrivacy,
+    retryOpen,
+    loadDemoData,
+    isAuthenticated,
+    syncStatus,
+    pendingOutboxCount,
+  } = useFinance();
 
   if (status === 'loading') {
     return (
@@ -67,23 +77,40 @@ export function CommandCenterScreen() {
   const recentTransactions = snapshot.transactions.slice(0, 6);
   const hasAccounts = snapshot.accounts.length > 0;
 
+  const syncBadgeLabel = !isAuthenticated
+    ? 'Local-only · Encrypted'
+    : syncStatus === 'syncing'
+      ? 'Syncing...'
+      : pendingOutboxCount > 0
+        ? `Offline — ${pendingOutboxCount} changes queued`
+        : syncStatus === 'offline'
+          ? 'Offline — Saved on device'
+          : 'Synced';
+
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Minimal top bar */}
         <View style={styles.topBar}>
-          <View style={styles.brandRow}>
+          <Pressable
+            style={styles.brandRow}
+            onPress={() => router.push((isAuthenticated ? '/settings' : '/auth/login') as Href)}
+            accessibilityRole="button"
+            accessibilityLabel="Account and sync status"
+          >
             <View style={styles.statusDot} />
-            <View>
-              <Text variant="sectionTitle">{snapshot.ledger.name}</Text>
+            <View style={{ flexShrink: 1 }}>
+              <Text variant="sectionTitle" numberOfLines={1}>
+                {snapshot.ledger.name}
+              </Text>
               <View style={styles.offlineBadge}>
                 <Lock color={colors.text.tertiary} size={11} strokeWidth={2} />
-                <Text variant="caption" tone="tertiary">
-                  Encrypted on device
+                <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                  {syncBadgeLabel}
                 </Text>
               </View>
             </View>
-          </View>
+          </Pressable>
 
           <View style={styles.topActions}>
             <Pressable
@@ -556,9 +583,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   brandRow: {
+    flex: 1,
+    flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing[3],
+    marginRight: spacing[2],
   },
   statusDot: {
     width: 8,

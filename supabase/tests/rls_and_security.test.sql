@@ -7,7 +7,8 @@ BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = public, extensions, pg_catalog;
-SELECT plan(62);
+SET search_path = public, extensions;
+SELECT plan(82);
 
 -- =============================================================================
 -- 1. ROLE & FORCED RLS HARDENING INVARIANTS (Assertions 1–10)
@@ -680,6 +681,620 @@ END $$;
 SELECT ok(
   (current_setting('pfos.test_out')::jsonb) @> '["bbbb1111-1111-7111-8111-111111111111"]'::jsonb,
   'service_role can execute api.execute_account_deletion_v1 end-to-end'
+);
+
+-- ============================================================================
+-- M6 Schema Parity, R2 Receipt Authorization, and Bidirectional Sync Tests (20 assertions)
+-- ============================================================================
+
+-- 1-6: Forced RLS enabled on all 6 new M6 tables
+SELECT ok(
+  (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'pfos' AND c.relname = 'budgets'),
+  'M6 RLS forced on pfos.budgets'
+);
+SELECT ok(
+  (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'pfos' AND c.relname = 'budget_items'),
+  'M6 RLS forced on pfos.budget_items'
+);
+SELECT ok(
+  (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'pfos' AND c.relname = 'budget_period_overrides'),
+  'M6 RLS forced on pfos.budget_period_overrides'
+);
+SELECT ok(
+  (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'pfos' AND c.relname = 'savings_goals'),
+  'M6 RLS forced on pfos.savings_goals'
+);
+SELECT ok(
+  (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'pfos' AND c.relname = 'goal_contributions'),
+  'M6 RLS forced on pfos.goal_contributions'
+);
+SELECT ok(
+  (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'pfos' AND c.relname = 'receipts'),
+  'M6 RLS forced on pfos.receipts'
+);
+
+-- 7-8: anon & authenticated have zero direct table privileges on M6 tables
+SELECT is(
+  (SELECT count(*)::integer FROM information_schema.role_table_grants
+   WHERE table_schema = 'pfos'
+     AND table_name IN ('budgets','budget_items','budget_period_overrides','savings_goals','goal_contributions','receipts')
+     AND grantee = 'anon'),
+  0,
+  'anon has zero direct grants on M6 pfos tables'
+);
+SELECT is(
+  (SELECT count(*)::integer FROM information_schema.role_table_grants
+   WHERE table_schema = 'pfos'
+     AND table_name IN ('budgets','budget_items','budget_period_overrides','savings_goals','goal_contributions','receipts')
+     AND grantee = 'authenticated'),
+  0,
+  'authenticated has zero direct grants on M6 pfos tables'
+);
+
+-- 9-10: authorize_receipt_access_v1 restricted to service_role only
+SELECT ok(
+  NOT has_function_privilege('anon', 'api.authorize_receipt_access_v1(uuid, uuid, text)', 'EXECUTE'),
+  'anon cannot execute api.authorize_receipt_access_v1'
+);
+SELECT ok(
+  NOT has_function_privilege('authenticated', 'api.authorize_receipt_access_v1(uuid, uuid, text)', 'EXECUTE'),
+  'authenticated cannot execute api.authorize_receipt_access_v1'
+);
+
+-- Setup User D & User E for M5-B Sync & R2 Receipt Tests
+INSERT INTO auth.users (id, email)
+VALUES
+  ('44444444-4444-7444-8444-444444444444', 'userd@example.com'),
+  ('55555555-5555-7555-8555-555555555555', 'usere@example.com');
+
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(pfos.scope_lock_key('user', '44444444-4444-7444-8444-444444444444'));
+  PERFORM pg_advisory_xact_lock(pfos.scope_lock_key('user', '55555555-5555-7555-8555-555555555555'));
+  INSERT INTO pfos.profiles (user_id, display_name, created_at, updated_at, last_mutation_id, origin_device_id)
+  VALUES
+    ('44444444-4444-7444-8444-444444444444', 'User D', now(), now(), gen_random_uuid(), 'dd440001-4444-7444-8444-444444444444'),
+    ('55555555-5555-7555-8555-555555555555', 'User E', now(), now(), gen_random_uuid(), 'ee550001-5555-7555-8555-555555555555')
+  ON CONFLICT (user_id) DO NOTHING;
+END $$;
+
+DO $$
+BEGIN
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', '44444444-4444-7444-8444-444444444444', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  PERFORM api.register_device_v1('{"device_id":"dd440001-4444-7444-8444-444444444444","platform":"android","app_version":"1.0.0","protocol":1,"schema":5}'::jsonb);
+  PERFORM api.claim_ledger_v1('{"ledger_id":"dddd1111-1111-7111-8111-111111111111","device_id":"dd440001-4444-7444-8444-444444444444","name":"Personal D","reporting_currency":"PKR"}'::jsonb);
+  PERFORM set_config('request.jwt.claim.sub', '55555555-5555-7555-8555-555555555555', true);
+  PERFORM api.register_device_v1('{"device_id":"ee550001-5555-7555-8555-555555555555","platform":"android","app_version":"1.0.0","protocol":1,"schema":5}'::jsonb);
+  PERFORM api.claim_ledger_v1('{"ledger_id":"eeee1111-1111-7111-8111-111111111111","device_id":"ee550001-5555-7555-8555-555555555555","name":"Personal E","reporting_currency":"PKR"}'::jsonb);
+  RESET ROLE;
+END $$;
+
+-- 11: User D pushes 3 accounts, category, 3-leg split-tender expense, budget, budget_item, goal, contribution, receipt
+DO $$
+DECLARE
+  v_push jsonb;
+  v_mutations jsonb := '[
+    {
+      "mutation_id": "f1000001-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "account",
+      "entity_id": "acdd0001-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500001-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "name": "Cash Wallet",
+        "kind": "cash",
+        "currency_code": "PKR",
+        "opening_balance_minor": "500000",
+        "current_balance_minor": "500000",
+        "is_archived": false,
+        "sort_order": 0
+      }
+    },
+    {
+      "mutation_id": "f1000002-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "account",
+      "entity_id": "acdd0002-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500002-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "name": "Meezan Bank",
+        "kind": "bank",
+        "currency_code": "PKR",
+        "opening_balance_minor": "1000000",
+        "current_balance_minor": "1000000",
+        "is_archived": false,
+        "sort_order": 1
+      }
+    },
+    {
+      "mutation_id": "f1000003-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "account",
+      "entity_id": "acdd0003-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500003-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "name": "HBL Visa",
+        "kind": "credit_card",
+        "currency_code": "PKR",
+        "opening_balance_minor": "0",
+        "current_balance_minor": "0",
+        "credit_limit_minor": "2000000",
+        "billing_cycle_day": 15,
+        "payment_due_day": 25,
+        "is_archived": false,
+        "sort_order": 2
+      }
+    },
+    {
+      "mutation_id": "f1000004-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "category",
+      "entity_id": "cadd0001-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500004-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "name": "Groceries",
+        "kind": "expense",
+        "icon": "shopping-bag",
+        "color": "#10B981",
+        "is_system": false,
+        "is_archived": false,
+        "sort_order": 0
+      }
+    },
+    {
+      "mutation_id": "f1000005-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "transaction",
+      "entity_id": "01dd0001-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500005-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "type": "expense",
+        "status": "cleared",
+        "occurred_at": "2026-12-12T08:00:00.000Z",
+        "local_date": "2026-12-12",
+        "timezone": "Asia/Karachi",
+        "description": "Metro Cash & Carry",
+        "lines": [
+          {
+            "id": "71dd0001-4444-7444-8444-444444444444",
+            "position": 0,
+            "role": "primary",
+            "account_id": "acdd0001-4444-7444-8444-444444444444",
+            "category_id": "cadd0001-4444-7444-8444-444444444444",
+            "amount_minor": "-20000",
+            "currency_code": "PKR",
+            "reporting_currency": "PKR",
+            "fx_rate": "1",
+            "fx_rate_source": "identity",
+            "fx_rate_date": "2026-12-12",
+            "reporting_amount_minor": "-20000"
+          },
+          {
+            "id": "71dd0002-4444-7444-8444-444444444444",
+            "position": 1,
+            "role": "split",
+            "account_id": "acdd0002-4444-7444-8444-444444444444",
+            "category_id": "cadd0001-4444-7444-8444-444444444444",
+            "amount_minor": "-15000",
+            "currency_code": "PKR",
+            "reporting_currency": "PKR",
+            "fx_rate": "1",
+            "fx_rate_source": "identity",
+            "fx_rate_date": "2026-12-12",
+            "reporting_amount_minor": "-15000"
+          },
+          {
+            "id": "71dd0003-4444-7444-8444-444444444444",
+            "position": 2,
+            "role": "split",
+            "account_id": "acdd0003-4444-7444-8444-444444444444",
+            "category_id": "cadd0001-4444-7444-8444-444444444444",
+            "amount_minor": "-15000",
+            "currency_code": "PKR",
+            "reporting_currency": "PKR",
+            "fx_rate": "1",
+            "fx_rate_source": "identity",
+            "fx_rate_date": "2026-12-12",
+            "reporting_amount_minor": "-15000"
+          }
+        ]
+      }
+    },
+    {
+      "mutation_id": "f1000006-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "budget",
+      "entity_id": "b0dd0001-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500006-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "name": "Monthly Living",
+        "period_type": "monthly",
+        "currency_code": "PKR",
+        "rollover_enabled": false,
+        "starts_on": "2026-12-01"
+      }
+    },
+    {
+      "mutation_id": "f1000007-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "budget_item",
+      "entity_id": "b1dd0001-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500007-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "budget_id": "b0dd0001-4444-7444-8444-444444444444",
+        "category_id": "cadd0001-4444-7444-8444-444444444444",
+        "amount_minor": "250000",
+        "alert_threshold_bps": 8000
+      }
+    },
+    {
+      "mutation_id": "f1000008-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "savings_goal",
+      "entity_id": "50dd0001-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500008-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "name": "Emergency Fund",
+        "target_amount_minor": "5000000",
+        "currency_code": "PKR",
+        "status": "active",
+        "priority": 1
+      }
+    },
+    {
+      "mutation_id": "f1000009-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "goal_contribution",
+      "entity_id": "60dd0001-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500009-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "goal_id": "50dd0001-4444-7444-8444-444444444444",
+        "amount_minor": "100000",
+        "currency_code": "PKR",
+        "fx_rate_to_goal": "1",
+        "goal_amount_minor": "100000",
+        "contributed_on": "2026-12-12"
+      }
+    },
+    {
+      "mutation_id": "f1000010-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "receipt",
+      "entity_id": "c0dd0001-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500010-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "transaction_id": "01dd0001-4444-7444-8444-444444444444",
+        "storage_path": "users/44444444-4444-7444-8444-444444444444/receipts/c0dd0001-4444-7444-8444-444444444444.jpg",
+        "mime": "image/jpeg",
+        "byte_size": 12345,
+        "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ocr_status": "done"
+      }
+    }
+  ]'::jsonb;
+BEGIN
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', '44444444-4444-7444-8444-444444444444', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  v_push := api.sync_push_v1(jsonb_build_object(
+    'protocol', 1,
+    'schema', 5,
+    'device_id', 'dd440001-4444-7444-8444-444444444444',
+    'mutations', v_mutations
+  ));
+  PERFORM set_config('pfos.test_push1', v_push::text, true);
+  -- Idempotent replay of exact same mutation batch
+  v_push := api.sync_push_v1(jsonb_build_object(
+    'protocol', 1,
+    'schema', 5,
+    'device_id', 'dd440001-4444-7444-8444-444444444444',
+    'mutations', v_mutations
+  ));
+  PERFORM set_config('pfos.test_push2', v_push::text, true);
+  RESET ROLE;
+END $$;
+
+SELECT is(
+  (SELECT count(*)::integer FROM jsonb_array_elements(current_setting('pfos.test_push1')::jsonb->'results') r WHERE r->>'status' = 'applied'),
+  10,
+  'api.sync_push_v1 applies all 10 mutations including 3-leg split-tender, M6 planning, and R2 receipt'
+);
+
+SELECT ok(
+  (SELECT count(*)::integer FROM jsonb_array_elements(current_setting('pfos.test_push2')::jsonb->'results') r WHERE r->>'status' = 'duplicate') = 10
+  AND (SELECT count(*)::integer FROM pfos.transaction_lines WHERE transaction_id = '01dd0001-4444-7444-8444-444444444444') = 3,
+  'api.sync_push_v1 idempotent replay returns duplicate without duplicating transaction or split-tender lines'
+);
+
+-- 13: User D pulls ledger and receives split-tender lines and M6 records
+DO $$
+DECLARE
+  v_pull jsonb;
+BEGIN
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', '44444444-4444-7444-8444-444444444444', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  v_pull := api.sync_pull_v1('{
+    "device_id": "dd440001-4444-7444-8444-444444444444",
+    "limit": 100,
+    "scopes": [{ "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111", "cursor": 0 }]
+  }'::jsonb);
+  RESET ROLE;
+  PERFORM set_config('pfos.test_pull_d', v_pull::text, true);
+END $$;
+
+SELECT ok(
+  (SELECT count(*)::integer FROM jsonb_array_elements(current_setting('pfos.test_pull_d')::jsonb->'scopes'->0->'changes')) >= 10,
+  'api.sync_pull_v1 returns pushed split-tender transaction and M6 entities for owner'
+);
+
+-- 14: User E cannot push into User D's ledger (rejected PF205)
+DO $$
+DECLARE
+  v_push jsonb;
+BEGIN
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', '55555555-5555-7555-8555-555555555555', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  v_push := api.sync_push_v1('{
+    "protocol": 1,
+    "schema": 5,
+    "device_id": "ee550001-5555-7555-8555-555555555555",
+    "mutations": [{
+      "mutation_id": "f2000001-5555-7555-8555-555555555555",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "account",
+      "entity_id": "acdd0099-5555-7555-8555-555555555555",
+      "op": "create",
+      "hlc": "001797062500020-00000-ee55000155557555",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111", "name": "Hijack", "kind": "cash", "currency_code": "PKR" }
+    }]
+  }'::jsonb);
+  RESET ROLE;
+  PERFORM set_config('pfos.test_push_e', v_push::text, true);
+END $$;
+
+SELECT ok(
+  current_setting('pfos.test_push_e')::jsonb->'results'->0->>'status' = 'rejected'
+  AND current_setting('pfos.test_push_e')::jsonb->'results'->0->'error'->>'code' = 'PF205',
+  'api.sync_push_v1 rejects cross-user ledger mutation with PF205'
+);
+
+-- 15: Receipt storage_path regex blocks cross-user path injection on sync_push_v1
+DO $$
+DECLARE
+  v_push jsonb;
+BEGIN
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', '44444444-4444-7444-8444-444444444444', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  v_push := api.sync_push_v1('{
+    "protocol": 1,
+    "schema": 5,
+    "device_id": "dd440001-4444-7444-8444-444444444444",
+    "mutations": [{
+      "mutation_id": "f1000099-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "receipt",
+      "entity_id": "c0dd0099-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500021-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "storage_path": "users/55555555-5555-7555-8555-555555555555/receipts/c0dd0099-4444-7444-8444-444444444444.jpg",
+        "mime": "image/jpeg",
+        "byte_size": 100,
+        "content_hash": "bad"
+      }
+    }]
+  }'::jsonb);
+  RESET ROLE;
+  PERFORM set_config('pfos.test_push_bad_path', v_push::text, true);
+END $$;
+
+SELECT is(
+  current_setting('pfos.test_push_bad_path')::jsonb->'results'->0->>'status',
+  'rejected',
+  'pfos.receipts storage_path check blocks cross-user object keys'
+);
+
+-- 16-17: api.authorize_receipt_access_v1 allows owner and denies non-owner under service_role
+DO $$
+DECLARE
+  v_ok jsonb;
+  v_denied jsonb;
+BEGIN
+  SET LOCAL ROLE service_role;
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  v_ok := api.authorize_receipt_access_v1(
+    '44444444-4444-7444-8444-444444444444',
+    'c0dd0001-4444-7444-8444-444444444444',
+    'get'
+  );
+  v_denied := api.authorize_receipt_access_v1(
+    '55555555-5555-7555-8555-555555555555',
+    'c0dd0001-4444-7444-8444-444444444444',
+    'get'
+  );
+  RESET ROLE;
+  PERFORM set_config('pfos.test_authz_ok', v_ok::text, true);
+  PERFORM set_config('pfos.test_authz_denied', v_denied::text, true);
+END $$;
+
+SELECT ok(
+  (current_setting('pfos.test_authz_ok')::jsonb->>'authorized')::boolean = true
+  AND current_setting('pfos.test_authz_ok')::jsonb->>'storage_path' = 'users/44444444-4444-7444-8444-444444444444/receipts/c0dd0001-4444-7444-8444-444444444444.jpg',
+  'api.authorize_receipt_access_v1 authorizes owner with exact storage_path'
+);
+
+SELECT ok(
+  (current_setting('pfos.test_authz_denied')::jsonb->>'authorized')::boolean = false
+  AND current_setting('pfos.test_authz_denied')::jsonb->>'reason' = 'not_member',
+  'api.authorize_receipt_access_v1 denies non-member user'
+);
+
+-- 18: PF208 half-even rounding mismatch rejected on sync_push_v1
+DO $$
+DECLARE
+  v_push jsonb;
+BEGIN
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', '44444444-4444-7444-8444-444444444444', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  v_push := api.sync_push_v1('{
+    "protocol": 1,
+    "schema": 5,
+    "device_id": "dd440001-4444-7444-8444-444444444444",
+    "mutations": [{
+      "mutation_id": "f1000088-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "transaction",
+      "entity_id": "01dd0088-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500022-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "type": "expense",
+        "occurred_at": "2026-12-12T08:10:00.000Z",
+        "local_date": "2026-12-12",
+        "timezone": "Asia/Karachi",
+        "lines": [{
+          "id": "71dd0088-4444-7444-8444-444444444444",
+          "position": 0,
+          "role": "primary",
+          "account_id": "acdd0001-4444-7444-8444-444444444444",
+          "category_id": "cadd0001-4444-7444-8444-444444444444",
+          "amount_minor": "-100",
+          "currency_code": "PKR",
+          "reporting_currency": "PKR",
+          "fx_rate": "2",
+          "fx_rate_source": "manual",
+          "fx_captured_at": "2026-12-12T08:10:00.000Z",
+          "reporting_amount_minor": "-99999"
+        }]
+      }
+    }]
+  }'::jsonb);
+  RESET ROLE;
+  PERFORM set_config('pfos.test_push_fx', v_push::text, true);
+END $$;
+
+SELECT ok(
+  current_setting('pfos.test_push_fx')::jsonb->'results'->0->>'status' = 'rejected'
+  AND current_setting('pfos.test_push_fx')::jsonb->'results'->0->'error'->>'code' = 'PF208',
+  'api.sync_push_v1 rejects reporting_amount_minor violating half-even FX rounding'
+);
+
+-- 19: Split-tender non-contiguous line positions rejected on sync_push_v1
+DO $$
+DECLARE
+  v_push jsonb;
+BEGIN
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', '44444444-4444-7444-8444-444444444444', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  v_push := api.sync_push_v1('{
+    "protocol": 1,
+    "schema": 5,
+    "device_id": "dd440001-4444-7444-8444-444444444444",
+    "mutations": [{
+      "mutation_id": "f1000089-4444-7444-8444-444444444444",
+      "scope": { "type": "ledger", "id": "dddd1111-1111-7111-8111-111111111111" },
+      "entity": "transaction",
+      "entity_id": "01dd0089-4444-7444-8444-444444444444",
+      "op": "create",
+      "hlc": "001797062500023-00000-dd44000144447444",
+      "data": {
+        "ledger_id": "dddd1111-1111-7111-8111-111111111111",
+        "type": "expense",
+        "occurred_at": "2026-12-12T08:11:00.000Z",
+        "local_date": "2026-12-12",
+        "timezone": "Asia/Karachi",
+        "lines": [
+          {
+            "id": "71dd0089-4444-7444-8444-444444444444",
+            "position": 0,
+            "role": "primary",
+            "account_id": "acdd0001-4444-7444-8444-444444444444",
+            "category_id": "cadd0001-4444-7444-8444-444444444444",
+            "amount_minor": "-20000",
+            "currency_code": "PKR",
+            "reporting_currency": "PKR",
+            "fx_rate": "1",
+            "fx_rate_source": "identity",
+            "fx_captured_at": "2026-12-12T08:11:00.000Z",
+            "reporting_amount_minor": "-20000"
+          },
+          {
+            "id": "71dd0090-4444-7444-8444-444444444444",
+            "position": 2,
+            "role": "split",
+            "account_id": "acdd0002-4444-7444-8444-444444444444",
+            "category_id": "cadd0001-4444-7444-8444-444444444444",
+            "amount_minor": "-20000",
+            "currency_code": "PKR",
+            "reporting_currency": "PKR",
+            "fx_rate": "1",
+            "fx_rate_source": "identity",
+            "fx_captured_at": "2026-12-12T08:11:00.000Z",
+            "reporting_amount_minor": "-20000"
+          }
+        ]
+      }
+    }]
+  }'::jsonb);
+  RESET ROLE;
+  PERFORM set_config('pfos.test_push_split_bad', v_push::text, true);
+END $$;
+
+SELECT ok(
+  current_setting('pfos.test_push_split_bad')::jsonb->'results'->0->>'status' = 'rejected'
+  AND current_setting('pfos.test_push_split_bad')::jsonb->'results'->0->'error'->>'code' = 'PF201',
+  'api.sync_push_v1 rejects split-tender expense with non-contiguous line positions (PF201)'
+);
+
+-- 20: pfos_sync RLS blocks User E from reading User D budgets or receipts
+DO $$
+DECLARE
+  v_cnt integer;
+BEGIN
+  SET LOCAL ROLE pfos_sync;
+  PERFORM set_config('request.jwt.claim.sub', '55555555-5555-7555-8555-555555555555', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  SELECT (SELECT count(*)::integer FROM pfos.budgets WHERE ledger_id = 'dddd1111-1111-7111-8111-111111111111')
+       + (SELECT count(*)::integer FROM pfos.receipts WHERE ledger_id = 'dddd1111-1111-7111-8111-111111111111')
+    INTO v_cnt;
+  RESET ROLE;
+  PERFORM set_config('pfos.test_rls_m6_leak', v_cnt::text, true);
+END $$;
+
+SELECT is(
+  current_setting('pfos.test_rls_m6_leak')::integer,
+  0,
+  'pfos_sync RLS prevents User E from reading User D M6 budgets or receipts'
 );
 
 SELECT * FROM finish();
