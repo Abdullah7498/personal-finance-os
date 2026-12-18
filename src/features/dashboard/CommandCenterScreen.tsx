@@ -4,6 +4,7 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  BarChart3,
   Bell,
   Eye,
   EyeOff,
@@ -96,17 +97,11 @@ export function CommandCenterScreen() {
           <View style={styles.topActions}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Add transaction"
-              onPress={() => router.push('/transaction/new')}
-              style={({ pressed }) => [
-                styles.headerAction,
-                pressed ? styles.iconBtnPressed : undefined,
-              ]}
+              accessibilityLabel="Open analytics"
+              onPress={() => router.push('/analytics')}
+              style={({ pressed }) => [styles.iconBtn, pressed ? styles.iconBtnPressed : undefined]}
             >
-              <Plus color={colors.accent.primary} size={19} strokeWidth={2} />
-              {width >= 380 * Math.max(1, fontScale) && (
-                <Text variant="bodyMedium" tone="accent">Add</Text>
-              )}
+              <BarChart3 color={colors.text.secondary} size={20} strokeWidth={2} />
             </Pressable>
 
             <Pressable
@@ -620,16 +615,6 @@ function createStyles(isDark: boolean) {
     },
     iconBtnPressed: {
       opacity: 0.55,
-    },
-    headerAction: {
-      minHeight: 38,
-      paddingHorizontal: spacing[3],
-      borderRadius: radii.pill,
-      backgroundColor: colors.accent.subtle,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: spacing[1],
     },
     heroBlock: {
       gap: spacing[1],

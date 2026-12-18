@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 
+import { useTheme } from '@/ui/theme';
 import { colors, spacing } from '@/ui/tokens';
 
 export interface DividerProps {
@@ -8,6 +9,8 @@ export interface DividerProps {
 }
 
 export function Divider({ insetLeft = spacing[4] }: DividerProps) {
+  const { resolvedTheme } = useTheme();
+  void resolvedTheme;
   return (
     <View
       style={[

@@ -1,6 +1,6 @@
 {
   "name": "personal-finance-os",
-  "version": "2.1.7",
+  "version": "2.1.8",
   "private": true,
   "main": "expo-router/entry",
   "expo": {
