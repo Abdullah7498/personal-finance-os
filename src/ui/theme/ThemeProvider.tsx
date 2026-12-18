@@ -27,11 +27,20 @@ const ThemeContext = createContext<ThemeContextValue>({
 
 const THEME_KEY = 'pfos.theme.preference';
 
+function resolveColorMode(
+  preference: ThemePreference,
+  systemScheme: ReturnType<typeof useColorScheme>,
+): ThemeColorMode {
+  if (preference === 'system') {
+    return systemScheme === 'dark' ? 'dark' : 'light';
+  }
+  return preference;
+}
+
 export function ThemeProvider({ children }: React.PropsWithChildren) {
   const systemTheme = useColorScheme();
   const [themePreference, setPreference] = useState<ThemePreference>('system');
-  const resolvedTheme: ThemeColorMode =
-    themePreference === 'system' ? (systemTheme === 'dark' ? 'dark' : 'light') : themePreference;
+  const resolvedTheme = resolveColorMode(themePreference, systemTheme);
 
   // Update the shared tokens before subscribed screens create their themed styles.
   applyColorMode(resolvedTheme);
@@ -40,7 +49,12 @@ export function ThemeProvider({ children }: React.PropsWithChildren) {
     let active = true;
     void SecureStore.getItemAsync(THEME_KEY).then((value) => {
       if (active && (value === 'light' || value === 'dark' || value === 'system')) {
-        Appearance.setColorScheme(value === 'system' ? 'unspecified' : value);
+        try {
+          Appearance.setColorScheme(value === 'system' ? 'unspecified' : value);
+        } catch {
+          // Ignore on platforms where Appearance.setColorScheme is unsupported
+        }
+        applyColorMode(resolveColorMode(value, Appearance.getColorScheme()));
         setPreference(value);
       }
     }).catch(() => undefined);
@@ -50,7 +64,13 @@ export function ThemeProvider({ children }: React.PropsWithChildren) {
   }, []);
 
   const setThemePreference = useCallback((next: ThemePreference) => {
-    Appearance.setColorScheme(next === 'system' ? 'unspecified' : next);
+    try {
+      Appearance.setColorScheme(next === 'system' ? 'unspecified' : next);
+    } catch {
+      // Ignore on platforms where Appearance.setColorScheme is unsupported
+    }
+    const nextResolved = resolveColorMode(next, Appearance.getColorScheme());
+    applyColorMode(nextResolved);
     setPreference(next);
     void SecureStore.setItemAsync(THEME_KEY, next).catch(() => undefined);
   }, []);

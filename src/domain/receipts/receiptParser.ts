@@ -106,7 +106,7 @@ const PAYMENT_LINE_RE =
 const TAX_LINE_RE = /\b(?:gst|sales\s*tax|vat|tax|fbr\s*fee|service\s*tax)\b/i;
 
 const INVOICE_RE =
-  /\b(?:inv(?:oice)?|bill|receipt|order|fbr\s*inv(?:oice)?)\s*(?:(?:no\.?|num(?:ber)?|#)\s*[:#]?|:)\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,28})/i;
+  /\b(?:inv(?:oice)?|bill|receipt|order|fbr\s*inv(?:oice)?)\s*(?:\([^)]*\)\s*)?(?:(?:no\.?|num(?:ber)?|#)\s*[:#]?|:)\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,28})/i;
 
 /**
  * Normalizes raw OCR block/line strings into clean, trimmed single-line strings.
@@ -332,6 +332,35 @@ function extractTotalCandidate(
     );
     if (conflicting) return null;
     return { money: best.money, confidence: best.confidence };
+  }
+
+  // Pass 2: Tabular receipts where "Total" is a column header (e.g. "Code Qty Gross Disc VAT% Total")
+  // and the summary row at the bottom of the table contains only decimal column totals.
+  const tableHeaderIdx = lines.findIndex(
+    (line) =>
+      /\btotal\b/i.test(line) &&
+      /\b(?:qty|quantity|gross|disc(?:ount)?|vat|tax|price|rate|amount|net)\b/i.test(line),
+  );
+  if (tableHeaderIdx !== -1) {
+    let lastSummaryTokens: ExtractedAmountToken[] | null = null;
+    for (let i = tableHeaderIdx + 1; i < lines.length; i += 1) {
+      const line = lines[i] ?? '';
+      if (/\b(?:user\s*id|floor\s*no|room\s*no|token\s*no|thank\s*you|wish\s*you)\b/i.test(line)) {
+        break;
+      }
+      if (/[A-Za-z]/.test(line) || /\b\d{6,}\b/.test(line)) {
+        continue;
+      }
+      const tokens = extractMoneyTokensFromLine(line, currency);
+      const decimalTokens = tokens.filter((t) => t.hasDecimal);
+      if (decimalTokens.length >= 2) {
+        lastSummaryTokens = tokens;
+      }
+    }
+    if (lastSummaryTokens && lastSummaryTokens.length > 0) {
+      const chosen = lastSummaryTokens[lastSummaryTokens.length - 1]!;
+      return { money: chosen.money, confidence: 'high' };
+    }
   }
 
   // Keep a low-confidence candidate for diagnostics. The UI must never

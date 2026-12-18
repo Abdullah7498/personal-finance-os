@@ -341,4 +341,33 @@ describe('receipt total selection safeguards', () => {
     ]);
     expect(grouped).toEqual(['Date: 12/12/2026', 'GRAND TOTAL Rs. 2,450.00']);
   });
+
+  test('parses bilingual tabular medical receipt with column-header Total and summary row', () => {
+    const lines = [
+      'Testing Business',
+      'Testing Business',
+      'VAT No: VAT123999009 الرقم الضريبي',
+      'Invoice (رقم الفاتورة) : OPCABE12000101',
+      'Date (تاريخ) : 2026-12-17 16:36',
+      'Code Qty Gross Disc VAT% Total',
+      'رمز الكمية المبلغ الخصم نسبة إجمالي',
+      'FEVADOL 200MG SUPPOSITORY',
+      'fever-09 1 64.00 0.00 0 64.00',
+      'AUGMENTIN 1 G TAB',
+      '0809211030 1 0.00 0.00 0 100.00',
+      '64.00 0.00 0.00 64.00',
+      'sixty Four',
+      'User ID: Bytes Software Sloution 2026-12-17',
+    ];
+
+    const parsed = parseReceiptDocument(
+      { engine: 'on-device-mlkit-vision', lines, fullText: lines.join('\n') },
+      'SAR',
+    );
+    expect(parsed.merchant).toBe('Testing Business');
+    expect(parsed.date).toBe('2026-12-17');
+    expect(parsed.invoiceNo).toBe('OPCABE12000101');
+    expect(parsed.totalMinor).toBe(6_400n);
+    expect(parsed.confidence.total).toBe('high');
+  });
 });

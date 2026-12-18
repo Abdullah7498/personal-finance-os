@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, View, type ViewProps } from 'react-native';
 
+import { useTheme } from '@/ui/theme';
 import { colors, radii, spacing } from '@/ui/tokens';
 
 export type SurfaceLevel = keyof typeof colors.bg;
@@ -22,6 +23,8 @@ export function Surface({
   style,
   ...rest
 }: SurfaceProps) {
+  const { resolvedTheme } = useTheme();
+  void resolvedTheme;
   return (
     <View
       style={[

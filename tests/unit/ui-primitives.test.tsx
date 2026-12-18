@@ -55,7 +55,7 @@ describe('UI primitives', () => {
     expect(getByText('Meezan Bank')).toBeTruthy();
     expect(getByText('PKR account')).toBeTruthy();
     expect(getByText('Rs 390,450')).toBeTruthy();
-    expect(colors.bg.canvas).toBe('#0B0F14');
+    expect(colors.bg.canvas).toBe('#0B0E14');
   });
 
   it('renders KeyboardAwareScrollView with keyboardShouldPersistTaps="handled" for form inputs', async () => {

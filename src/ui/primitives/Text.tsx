@@ -1,6 +1,7 @@
 import React from 'react';
 import { Text as RNText, type TextProps as RNTextProps } from 'react-native';
 
+import { useTheme } from '@/ui/theme';
 import { colors, typography, type TypographyRole } from '@/ui/tokens';
 
 export type TextTone =
@@ -46,6 +47,8 @@ export function Text({
   maxFontSizeMultiplier = 1.4,
   ...rest
 }: TextProps) {
+  const { resolvedTheme } = useTheme();
+  void resolvedTheme;
   return (
     <RNText
       maxFontSizeMultiplier={maxFontSizeMultiplier}
