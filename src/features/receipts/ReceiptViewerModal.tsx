@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { X } from 'lucide-react-native';
 import React from 'react';
 import { Image, Modal, Pressable, StyleSheet, View } from 'react-native';
@@ -21,6 +22,7 @@ export function ReceiptViewerModal({
   subtitle,
   onClose,
 }: ReceiptViewerModalProps) {
+  const styles = useThemedStyles(createStyles);
   return (
     <Modal
       visible={visible && Boolean(uri)}
@@ -66,7 +68,9 @@ export function ReceiptViewerModal({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -104,4 +108,5 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-});
+  });
+}

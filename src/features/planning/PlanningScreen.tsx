@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useRouter } from 'expo-router';
 import {
   ArrowLeftRight,
@@ -94,6 +95,7 @@ function formatMinorInputDefault(amountMinor: bigint, currency: string): string 
 }
 
 export function PlanningScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const {
     status,
@@ -930,7 +932,7 @@ export function PlanningScreen() {
                           styles.progressFill,
                           {
                             width: `${clampBarPercent(primaryGoalTotals.progressPercent)}%`,
-                            backgroundColor: colors.accent.primary,
+                            backgroundColor: colors.accent.action,
                           },
                         ]}
                       />
@@ -1100,7 +1102,9 @@ export function PlanningScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -1146,12 +1150,12 @@ const styles = StyleSheet.create({
     width: layout.minTouchTarget,
     height: layout.minTouchTarget,
     borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.accent.action,
     alignItems: 'center',
     justifyContent: 'center',
   },
   addIconBtnPressed: {
-    backgroundColor: colors.accent.pressed,
+    backgroundColor: colors.accent.actionPressed,
   },
   segmentContainer: {
     paddingHorizontal: layout.screenGutter,
@@ -1178,7 +1182,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: layout.screenGutter,
-    paddingBottom: spacing[10],
+    paddingBottom: spacing[8],
     gap: spacing[5],
   },
   monthStepper: {
@@ -1438,4 +1442,5 @@ const styles = StyleSheet.create({
   tabularText: {
     fontVariant: ['tabular-nums'],
   },
-});
+  });
+}

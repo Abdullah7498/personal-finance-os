@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowDownLeft,
@@ -42,6 +43,7 @@ function clampBarPercent(pct: bigint): number {
 }
 
 export function GoalDetailScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const params = useLocalSearchParams<{ id?: string; action?: string }>();
   const {
@@ -676,7 +678,9 @@ export function GoalDetailScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -777,14 +781,14 @@ const styles = StyleSheet.create({
     flex: 1,
     height: layout.minTouchTarget,
     borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.accent.action,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing[2],
   },
   primaryActionBtnPressed: {
-    backgroundColor: colors.accent.pressed,
+    backgroundColor: colors.accent.actionPressed,
   },
   secondaryActionBtn: {
     flex: 1,
@@ -900,4 +904,5 @@ const styles = StyleSheet.create({
   tabularText: {
     fontVariant: ['tabular-nums'],
   },
-});
+  });
+}

@@ -2,10 +2,12 @@ import {
   detectReceiptCurrency,
   normalizeOcrLines,
   parseReceiptDocument,
+  suggestReceiptDecimal,
   RECEIPT_PARSE_VERSION,
   serializeParsedReceipt,
   suggestReceiptCategory,
 } from '@/domain/receipts';
+import { groupReceiptRows } from '@/services/receipts/ocrEngine';
 
 describe('Receipt OCR deterministic parser (ADR-0010, ADR-0023)', () => {
   test('parses Pakistani supermarket POS receipt into exact bigint minor units', () => {
@@ -186,5 +188,157 @@ describe('Receipt OCR deterministic parser (ADR-0010, ADR-0023)', () => {
     expect(suggestReceiptCategory('Unknown Corner Shop', 'Misc item', categories).categoryId).toBe(
       'cat-other',
     );
+  });
+});
+
+test('preserves visible receipt decimals and offers review for missing punctuation', () => {
+  for (const total of ['434.44', '434 . 44', '434. 44']) {
+    const lines = ['Store', 'GRAND TOTAL Rs. ' + total];
+    const parsed = parseReceiptDocument(
+      { engine: 'test', lines, fullText: lines.join('\n') },
+      'PKR',
+    );
+    expect(parsed.totalMinor).toBe(43444n);
+    expect(parsed.totalInputText).toBe('434.44');
+  }
+  expect(suggestReceiptDecimal('43444', 'PKR')).toBe('434.44');
+  expect(suggestReceiptDecimal('434.44', 'PKR')).toBeNull();
+  expect(suggestReceiptDecimal('43444', 'JPY')).toBeNull();
+});
+
+describe('receipt total selection safeguards', () => {
+  const parse = (...lines: string[]) =>
+    parseReceiptDocument({ engine: 'test', lines, fullText: lines.join('\n') }, 'PKR');
+
+  test('selects the grand total rather than item prices, tax, cash, change or remaining balance', () => {
+    const result = parse(
+      'Corner Store',
+      'Apples 2 x 150.00 300.00',
+      'Bread 120.00',
+      'Subtotal 420.00',
+      'Discount 10.00',
+      'GST 24.44',
+      'GRAND TOTAL Rs. 434.44',
+      'Cash paid 500.00',
+      'Change 65.56',
+      'Balance due 0.01',
+    );
+    expect(result.totalMinor).toBe(43444n);
+    expect(result.totalInputText).toBe('434.44');
+    expect(result.confidence.total).toBe('high');
+  });
+
+  test('prefers the final total over a remaining balance after partial payment', () => {
+    const result = parse('Grand total 1,000.00', 'Card payment 800.00', 'Balance due 200.00');
+    expect(result.totalMinor).toBe(100000n);
+    expect(result.confidence.total).toBe('high');
+  });
+
+  test('uses payable after discount instead of the earlier generic total', () => {
+    for (const label of ['Amount payable', 'Amount due', 'Total amount due']) {
+      const result = parse('TOTAL 500.00', 'Discount 65.56', `${label} 434.44`);
+      expect(result.totalMinor).toBe(43444n);
+      expect(result.confidence.total).toBe('high');
+    }
+  });
+
+  test('does not trust a price on a product, tax, cash, or count line', () => {
+    for (const lines of [
+      ['Total items: 4', 'Milk Rs. 434.44'],
+      ['Subtotal 434.44', 'Tax 20.00', 'Cash 500.00'],
+      ['Total', 'Cash 500.00'],
+      ['Total Cash 500.00'],
+      ['Total before tax 434.44'],
+      ['Product Grand Total 434.44'],
+      ['Grand total 434.44 500.00'],
+      ['Grand total 434 44'],
+      ['Grand total -434.44'],
+    ]) {
+      expect(parse(...lines).confidence.total).not.toBe('high');
+    }
+  });
+
+  test('requires review when OCR drops the decimal point', () => {
+    const result = parse('GRAND TOTAL Rs. 43444');
+    expect(result.confidence.total).toBe('medium');
+    expect(suggestReceiptDecimal(result.totalInputText!, 'PKR')).toBe('434.44');
+  });
+
+  test('does not choose between conflicting totals of equal rank', () => {
+    const result = parse('Grand total 434.44', 'Grand total 543.21');
+    expect(result.totalMinor).toBeNull();
+    expect(result.confidence.total).toBe('low');
+  });
+
+  test('supports a total on the next line and grouped amounts', () => {
+    const result = parse('Grand total:', 'PKR 1,234.56', 'Cash 2,000.00');
+    expect(result.totalMinor).toBe(123456n);
+    expect(result.confidence.total).toBe('high');
+  });
+
+  test.each([
+    ['TOTAL(RM): 436.20', 43620n],
+    ['Total (RM} : 436.20', 43620n],
+    ['TOTAL RM INC.GST: 4.90', 490n],
+    ['TAKEOUT TOTAL (INCL GST) 38.90', 3890n],
+    ['TOTAL AMT PAYABLE : 6.35', 635n],
+    ['NETT TOTAL: $8.20', 820n],
+    ['fOTAL AMOUNT 4.20', 420n],
+  ])('reads the printed final amount from %s', (line, expected) => {
+    const result = parse('Subtotal 500.00', line, 'Cash 2000.00');
+    expect(result.totalMinor).toBe(expected);
+    expect(result.confidence.total).toBe('high');
+  });
+
+  test('uses reconstructed printed rows when OCR returns separate label and price columns', () => {
+    const lines = ['Store', 'Subtotal', 'GRAND TOTAL', 'Cash', '180.00', '193.00', '200.00'];
+    const result = parseReceiptDocument(
+      {
+        engine: 'test',
+        lines,
+        fullText: lines.join('\n'),
+        totalLines: ['Store', 'Subtotal 180.00', 'GRAND TOTAL 193.00', 'Cash 200.00'],
+      },
+      'PKR',
+    );
+    expect(result.merchant).toBe('Store');
+    expect(result.totalMinor).toBe(19300n);
+    expect(result.confidence.total).toBe('high');
+  });
+
+  test('handles real-world OCR spacing, colons without spaces, tax-invoice headers, and skewed rows', () => {
+    const parsed = parseReceiptDocument(
+      {
+        engine: 'on-device-mlkit-vision',
+        lines: [
+          'TAX INVOICE #90812',
+          'CUSTOMER COPY - ORIGINAL',
+          'JALAL SONS BAKERS',
+          'Date: 12/12/2026',
+          'T0TAI: (Incl. Tax) Rs.2, 450.00 *',
+        ],
+        fullText: '',
+      },
+      'PKR',
+    );
+    expect(parsed.merchant).toBe('JALAL SONS BAKERS');
+    expect(parsed.totalMinor).toBe(245_000n);
+    expect(parsed.confidence.total).toBe('high');
+    expect(parsed.date).toBe('2026-12-12');
+
+    const dividerSplit = parse('NET PAYABLE:', '----------', 'PKR 1,250.50');
+    expect(dividerSplit.totalMinor).toBe(125_050n);
+    expect(dividerSplit.confidence.total).toBe('high');
+
+    const euroThousands = parse('TOTAL', '1.250,50');
+    expect(euroThousands.totalMinor).toBe(125_050n);
+    expect(euroThousands.confidence.total).toBe('high');
+
+    const grouped = groupReceiptRows([
+      { text: 'GRAND TOTAL', left: 20, top: 200, bottom: 240 },
+      { text: 'Rs. 2,450.00', left: 420, top: 222, bottom: 256 },
+      { text: 'Date: 12/12/2026', left: 20, top: 100, bottom: 130 },
+    ]);
+    expect(grouped).toEqual(['Date: 12/12/2026', 'GRAND TOTAL Rs. 2,450.00']);
   });
 });

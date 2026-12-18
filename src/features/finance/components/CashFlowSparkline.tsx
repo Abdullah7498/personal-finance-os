@@ -1,3 +1,4 @@
+import { useThemedStyles } from '@/ui/theme';
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import Svg, { Line, Rect } from 'react-native-svg';
@@ -17,6 +18,7 @@ const TOP_PAD = 6;
 const USABLE_HEIGHT = CHART_HEIGHT - TOP_PAD - 2;
 
 export function CashFlowSparkline({ buckets, privacyHidden }: CashFlowSparklineProps) {
+  const styles = useThemedStyles(createStyles);
   let maxMinor = 0n;
   for (const b of buckets) {
     if (b.expenseMinor > maxMinor) maxMinor = b.expenseMinor;
@@ -27,7 +29,7 @@ export function CashFlowSparkline({ buckets, privacyHidden }: CashFlowSparklineP
     return (
       <View style={styles.emptyWrap}>
         <Text variant="caption" tone="tertiary">
-          Daily activity over the last 14 days will appear here once entries are logged.
+          Add transactions to see your daily cash flow.
         </Text>
       </View>
     );
@@ -112,15 +114,13 @@ export function CashFlowSparkline({ buckets, privacyHidden }: CashFlowSparklineP
                   width={barWidth}
                   height={expHeight}
                   rx={3}
-                  fill={colors.text.secondary}
-                  opacity={0.75}
+                  fill={colors.semantic.expense}
                 />
               ) : null}
             </React.Fragment>
           );
         })}
       </Svg>
-
       <View style={styles.axisRow}>
         <Text variant="caption" tone="tertiary">
           Day {firstLabel}
@@ -132,19 +132,51 @@ export function CashFlowSparkline({ buckets, privacyHidden }: CashFlowSparklineP
           Today
         </Text>
       </View>
+      <View style={styles.legendRow}>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendDot, { backgroundColor: colors.accent.action }]} />
+          <Text variant="caption" tone="secondary">
+            Money in
+          </Text>
+        </View>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendDot, { backgroundColor: colors.semantic.expense }]} />
+          <Text variant="caption" tone="secondary">
+            Money out
+          </Text>
+        </View>
+      </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    gap: spacing[2],
-  },
-  emptyWrap: {
-    paddingVertical: spacing[3],
-  },
-  axisRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-});
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    container: {
+      gap: spacing[2],
+    },
+    axisRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+    },
+    legendRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[4],
+    },
+    legendItem: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[1] + 2,
+    },
+    legendDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+    },
+    emptyWrap: {
+      paddingVertical: spacing[3],
+    },
+  });
+}

@@ -635,4 +635,35 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       driver.exec(RECEIPTS_SQL);
     },
   },
+  {
+    version: 6,
+    name: '0006_local_reservations',
+    checksumInput: 'local_reservations_v1',
+    up(driver: SqlDriver) {
+      driver.exec(`
+        CREATE TABLE reservations (
+          id TEXT PRIMARY KEY,
+          ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+          account_id TEXT NOT NULL REFERENCES accounts(id),
+          name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+          amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+          remind_on TEXT,
+          created_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX idx_reservations_ledger ON reservations(ledger_id);
+      `);
+    },
+  },
+  {
+    version: 7,
+    name: '0007_sync_reservations',
+    checksumInput: 'sync_reservations_v1',
+    up(driver: SqlDriver) {
+      driver.exec(`
+        ALTER TABLE reservations ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE reservations ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE reservations ADD COLUMN deleted_at INTEGER;
+      `);
+    },
+  },
 ];

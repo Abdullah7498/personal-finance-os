@@ -1,3 +1,4 @@
+import { useThemedStyles } from '@/ui/theme';
 import { useRouter } from 'expo-router';
 import {
   ArrowLeftRight,
@@ -53,6 +54,7 @@ function clampPercent(pct: bigint): number {
 }
 
 export function AnalyticsScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const { status, errorMessage, snapshot, privacyHidden, togglePrivacy, retryOpen, loadDemoData } =
     useFinance();
@@ -200,8 +202,7 @@ export function AnalyticsScreen() {
           <Surface level="surface1" radius="md" padding={5} style={styles.emptyCard}>
             <Text variant="sectionTitle">No analytics yet</Text>
             <Text variant="subhead" tone="secondary">
-              Add an account and log your first income or expense to unlock monthly cash flow,
-              category breakdowns, and multi-currency exposure—all computed offline on your device.
+              Add an account and a few transactions to see your cash flow and spending patterns.
             </Text>
             <View style={styles.emptyActions}>
               <Button
@@ -422,7 +423,7 @@ export function AnalyticsScreen() {
                             styles.flowBarFill,
                             {
                               width: `${privacyHidden ? (incomeMinor > 0n ? 60 : 0) : incomeBarWidth}%`,
-                              backgroundColor: colors.accent.primary,
+                              backgroundColor: colors.accent.action,
                             },
                           ]}
                         />
@@ -849,354 +850,357 @@ export function AnalyticsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-  },
-  centerState: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: spacing[6],
-    gap: spacing[3],
-  },
-  centerSubtitle: {
-    textAlign: 'center',
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: layout.screenGutter,
-    paddingTop: spacing[2],
-    paddingBottom: spacing[3],
-  },
-  topActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  iconBtn: {
-    width: layout.minTouchTarget,
-    height: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconBtnPressed: {
-    backgroundColor: colors.bg.surface2,
-  },
-  addIconBtn: {
-    width: layout.minTouchTarget,
-    height: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addIconBtnPressed: {
-    backgroundColor: colors.accent.pressed,
-  },
-  scrollContent: {
-    paddingHorizontal: layout.screenGutter,
-    paddingBottom: spacing[10],
-    gap: spacing[5],
-  },
-  emptyCard: {
-    gap: spacing[3],
-  },
-  emptyActions: {
-    gap: spacing[2] + 2,
-    marginTop: spacing[2],
-  },
-  periodSection: {
-    gap: spacing[2],
-  },
-  periodBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[3],
-  },
-  monthStepper: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: colors.bg.surface1,
-    borderRadius: radii.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    padding: 4,
-  },
-  stepBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: radii.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepBtnPressed: {
-    backgroundColor: colors.bg.surface3,
-  },
-  stepBtnDisabled: {
-    opacity: 0.45,
-  },
-  monthLabelWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: spacing[1],
-  },
-  allTimePill: {
-    height: 44,
-    paddingHorizontal: spacing[4],
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  allTimePillActive: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.primary,
-  },
-  monthChipRow: {
-    gap: spacing[2],
-  },
-  monthChip: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 2,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-  },
-  monthChipActive: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.primary,
-  },
-  heroCard: {
-    gap: spacing[4],
-  },
-  heroHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[3],
-  },
-  heroLabel: {
-    flex: 1,
-  },
-  rateBadge: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 2,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-  },
-  rateBadgeNegative: {
-    backgroundColor: colors.semantic.dangerSubtle,
-  },
-  emptyPeriodBox: {
-    gap: spacing[3],
-    paddingTop: spacing[2],
-  },
-  emptyPeriodActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  flowGrid: {
-    flexDirection: 'row',
-    gap: spacing[4],
-  },
-  flowMetricCol: {
-    flex: 1,
-    gap: spacing[1] + 2,
-  },
-  flowBarTrack: {
-    height: 6,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface3,
-    overflow: 'hidden',
-    marginTop: spacing[1],
-  },
-  flowBarFill: {
-    height: '100%',
-    borderRadius: radii.pill,
-  },
-  integrityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    paddingTop: spacing[1],
-  },
-  integrityText: {
-    flex: 1,
-  },
-  transferBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: colors.semantic.infoSubtle,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2] + 2,
-    gap: spacing[2],
-  },
-  transferBannerPressed: {
-    opacity: 0.8,
-  },
-  transferBannerLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2] + 2,
-  },
-  transferBannerCopy: {
-    flex: 1,
-    gap: 2,
-  },
-  transferBannerTitle: {
-    color: colors.semantic.transfer,
-  },
-  section: {
-    gap: spacing[3],
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing[1],
-  },
-  segmentWrap: {
-    flexDirection: 'row',
-    backgroundColor: colors.bg.surface1,
-    borderRadius: radii.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    padding: 3,
-    gap: 2,
-  },
-  segmentBtn: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 1,
-    borderRadius: radii.pill,
-  },
-  segmentBtnActive: {
-    backgroundColor: colors.accent.subtle,
-  },
-  categoryCard: {
-    gap: spacing[4],
-  },
-  stackedBarTrack: {
-    flexDirection: 'row',
-    height: 10,
-    borderRadius: radii.pill,
-    overflow: 'hidden',
-    backgroundColor: colors.bg.surface3,
-    gap: 2,
-  },
-  stackedSegment: {
-    height: '100%',
-  },
-  categoryList: {
-    gap: spacing[1],
-  },
-  categoryRow: {
-    paddingVertical: spacing[3],
-    gap: spacing[2],
-  },
-  rowPressed: {
-    opacity: 0.72,
-  },
-  categoryRowTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2] + 2,
-  },
-  categoryLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-    minWidth: 0,
-  },
-  categoryIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  liabilityIconBox: {
-    backgroundColor: colors.semantic.warningSubtle,
-  },
-  categoryCopy: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  categoryRight: {
-    alignItems: 'flex-end',
-    gap: 2,
-  },
-  catBarTrack: {
-    height: 5,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface3,
-    overflow: 'hidden',
-  },
-  catBarFill: {
-    height: '100%',
-    borderRadius: radii.pill,
-  },
-  tabularText: {
-    fontVariant: ['tabular-nums'],
-  },
-  distCard: {
-    gap: spacing[4],
-  },
-  subGroup: {
-    gap: spacing[3],
-  },
-  currencyItem: {
-    gap: spacing[2],
-  },
-  currencyRowTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[3],
-  },
-  currencyLabelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-  },
-  currencyBadge: {
-    minWidth: 48,
-    paddingHorizontal: spacing[2] + 2,
-    paddingVertical: spacing[1] + 2,
-    borderRadius: radii.sm,
-    backgroundColor: colors.accent.subtle,
-    alignItems: 'center',
-  },
-  currencyAmounts: {
-    alignItems: 'flex-end',
-    gap: 2,
-  },
-  accountDistRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2] + 2,
-    paddingVertical: spacing[2],
-  },
-});
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    screen: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+    },
+    centerState: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: spacing[6],
+      gap: spacing[3],
+    },
+    centerSubtitle: {
+      textAlign: 'center',
+    },
+    topBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: layout.screenGutter,
+      paddingTop: spacing[2],
+      paddingBottom: spacing[3],
+    },
+    topActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    iconBtn: {
+      width: layout.minTouchTarget,
+      height: layout.minTouchTarget,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    iconBtnPressed: {
+      backgroundColor: colors.bg.surface2,
+    },
+    addIconBtn: {
+      width: layout.minTouchTarget,
+      height: layout.minTouchTarget,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.action,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    addIconBtnPressed: {
+      backgroundColor: colors.accent.actionPressed,
+    },
+    scrollContent: {
+      paddingHorizontal: layout.screenGutter,
+      paddingBottom: spacing[8],
+      gap: spacing[5],
+    },
+    emptyCard: {
+      gap: spacing[3],
+    },
+    emptyActions: {
+      gap: spacing[2] + 2,
+      marginTop: spacing[2],
+    },
+    periodSection: {
+      gap: spacing[2],
+    },
+    periodBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[3],
+    },
+    monthStepper: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: colors.bg.surface1,
+      borderRadius: radii.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      padding: 4,
+    },
+    stepBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    stepBtnPressed: {
+      backgroundColor: colors.bg.surface3,
+    },
+    stepBtnDisabled: {
+      opacity: 0.45,
+    },
+    monthLabelWrap: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: spacing[1],
+    },
+    allTimePill: {
+      height: 44,
+      paddingHorizontal: spacing[4],
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    allTimePillActive: {
+      backgroundColor: colors.accent.subtle,
+      borderColor: colors.accent.primary,
+    },
+    monthChipRow: {
+      gap: spacing[2],
+    },
+    monthChip: {
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[1] + 2,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+    },
+    monthChipActive: {
+      backgroundColor: colors.accent.subtle,
+      borderColor: colors.accent.primary,
+    },
+    heroCard: {
+      gap: spacing[4],
+    },
+    heroHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[3],
+    },
+    heroLabel: {
+      flex: 1,
+    },
+    rateBadge: {
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[1] + 2,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+    },
+    rateBadgeNegative: {
+      backgroundColor: colors.semantic.dangerSubtle,
+    },
+    emptyPeriodBox: {
+      gap: spacing[3],
+      paddingTop: spacing[2],
+    },
+    emptyPeriodActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing[2],
+    },
+    flowGrid: {
+      flexDirection: 'row',
+      gap: spacing[4],
+    },
+    flowMetricCol: {
+      flex: 1,
+      gap: spacing[1] + 2,
+    },
+    flowBarTrack: {
+      height: 6,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface3,
+      overflow: 'hidden',
+      marginTop: spacing[1],
+    },
+    flowBarFill: {
+      height: '100%',
+      borderRadius: radii.pill,
+    },
+    integrityRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+      paddingTop: spacing[1],
+    },
+    integrityText: {
+      flex: 1,
+    },
+    transferBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: colors.semantic.infoSubtle,
+      borderRadius: radii.sm,
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[2] + 2,
+      gap: spacing[2],
+    },
+    transferBannerPressed: {
+      opacity: 0.8,
+    },
+    transferBannerLeft: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2] + 2,
+    },
+    transferBannerCopy: {
+      flex: 1,
+      gap: 2,
+    },
+    transferBannerTitle: {
+      color: colors.semantic.transfer,
+    },
+    section: {
+      gap: spacing[3],
+    },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing[1],
+    },
+    segmentWrap: {
+      flexDirection: 'row',
+      backgroundColor: colors.bg.surface1,
+      borderRadius: radii.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      padding: 3,
+      gap: 2,
+    },
+    segmentBtn: {
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[1] + 1,
+      borderRadius: radii.pill,
+    },
+    segmentBtnActive: {
+      backgroundColor: colors.accent.subtle,
+    },
+    categoryCard: {
+      gap: spacing[4],
+    },
+    stackedBarTrack: {
+      flexDirection: 'row',
+      height: 10,
+      borderRadius: radii.pill,
+      overflow: 'hidden',
+      backgroundColor: colors.bg.surface3,
+      gap: 2,
+    },
+    stackedSegment: {
+      height: '100%',
+    },
+    categoryList: {
+      gap: spacing[1],
+    },
+    categoryRow: {
+      paddingVertical: spacing[3],
+      gap: spacing[2],
+    },
+    rowPressed: {
+      opacity: 0.72,
+    },
+    categoryRowTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2] + 2,
+    },
+    categoryLeft: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[3],
+      minWidth: 0,
+    },
+    categoryIconBox: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.sm,
+      backgroundColor: colors.bg.surface2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    liabilityIconBox: {
+      backgroundColor: colors.semantic.warningSubtle,
+    },
+    categoryCopy: {
+      flex: 1,
+      gap: 2,
+      minWidth: 0,
+    },
+    categoryRight: {
+      alignItems: 'flex-end',
+      gap: 2,
+    },
+    catBarTrack: {
+      height: 5,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface3,
+      overflow: 'hidden',
+    },
+    catBarFill: {
+      height: '100%',
+      borderRadius: radii.pill,
+    },
+    tabularText: {
+      fontVariant: ['tabular-nums'],
+    },
+    distCard: {
+      gap: spacing[4],
+    },
+    subGroup: {
+      gap: spacing[3],
+    },
+    currencyItem: {
+      gap: spacing[2],
+    },
+    currencyRowTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[3],
+    },
+    currencyLabelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[3],
+    },
+    currencyBadge: {
+      minWidth: 48,
+      paddingHorizontal: spacing[2] + 2,
+      paddingVertical: spacing[1] + 2,
+      borderRadius: radii.sm,
+      backgroundColor: colors.accent.subtle,
+      alignItems: 'center',
+    },
+    currencyAmounts: {
+      alignItems: 'flex-end',
+      gap: 2,
+    },
+    accountDistRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2] + 2,
+      paddingVertical: spacing[2],
+    },
+  });
+}

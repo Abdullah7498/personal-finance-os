@@ -37,7 +37,7 @@ export class ExpoReceiptImagePicker implements ReceiptImagePickerAdapter {
     const result = await ImagePicker.launchCameraAsync({
       mediaTypes: ['images'],
       allowsEditing: false,
-      quality: 0.78,
+      quality: 0.92,
       exif: false,
     });
 
@@ -69,7 +69,7 @@ export class ExpoReceiptImagePicker implements ReceiptImagePickerAdapter {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: false,
-      quality: 0.78,
+      quality: 0.92,
       exif: false,
     });
 

@@ -10,6 +10,8 @@ const ACTIVE_IDENTITY_KEY = 'pfos.auth.active_identity';
 const DEVICE_ID_KEY = 'pfos.device_id';
 const CLAIM_PROMPT_PREFIX = 'pfos.claim_prompted.';
 export const AUTH_CALLBACK_URL = 'pfos://auth/callback';
+export const EMAIL_VERIFICATION_REDIRECT_URL =
+  'https://landing-liart-six-33.vercel.app/auth/verified.html';
 
 export interface StoredAuthIdentity {
   readonly userId: string;
@@ -220,7 +222,7 @@ export async function signUpWithEmail(
       email: trimmedEmail,
       password,
       options: {
-        emailRedirectTo: AUTH_CALLBACK_URL,
+        emailRedirectTo: EMAIL_VERIFICATION_REDIRECT_URL,
         ...(trimmedName ? { data: { display_name: trimmedName } } : {}),
       },
     });
@@ -299,6 +301,9 @@ export async function completeOAuthCallback(
     const { data, error } = await client.auth.exchangeCodeForSession(code);
     if (error) {
       return { ok: false, errorMessage: error.message };
+    }
+    if (!data.session || !data.user) {
+      return { ok: false, errorMessage: 'Sign-in could not be completed. Please sign in again.' };
     }
     const identity = extractAuthIdentity(data.user);
     if (identity) {

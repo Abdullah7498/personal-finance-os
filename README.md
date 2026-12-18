@@ -1,4 +1,4 @@
-# Personal Finance OS
+# Local Ledger
 
 Local-first, privacy-first personal finance mobile app built with React Native, Expo, TypeScript, encrypted SQLCipher SQLite, Supabase Free, and Cloudflare R2 at **$0** infrastructure cost.
 
@@ -8,9 +8,29 @@ Local-first, privacy-first personal finance mobile app built with React Native, 
 - **Encrypted Local Persistence (`src/data/`):** Per-user isolated SQLCipher (`4.17.0`) SQLite databases (`pfos_local.db` offline, `pfos_<hash>.db` per authenticated user) with keys stored in Expo SecureStore, versioned migrations, immutable transaction revisions, `.pfosbackup` AES-256-GCM export/restore, and an atomic local mutation outbox.
 - **Cloud Sync & Receipt Storage (`src/sync/`, `supabase/`):** Idempotent bidirectional outbox sync via Supabase `api` RPCs (`register_device_v1`, `claim_ledger_v1`, `sync_push_v1`, `sync_pull_v1`), forced Row Level Security (`pfos.*`), and short-lived user-scoped Cloudflare R2 presigned URLs via Edge Functions (`receipt-presign`, `delete-account`).
 - **On-Device Intelligence & Native Integrations (`src/services/`, `plugins/`):** On-device Google ML Kit receipt OCR, Android Home-Screen Balance Widget (`withAndroidBalanceWidget`), Android Auto Backup exclusion (`withAndroidBackupExclusion`), and persistent release signing (`withAndroidReleaseSigning`).
-- **UI & Navigation (`app/`, `src/features/`, `src/ui/`):** Expo Router screens with an `#000000` AMOLED dark design system, Mona Sans typography, privacy masking, and `KeyboardAwareScrollView`.
+- **UI & Navigation (`app/`, `src/features/`, `src/ui/`):** Expo Router screens with selectable light, dark, and system themes, Mona Sans typography, a shared Lucide icon family, privacy masking, and `KeyboardAwareScrollView`.
 
 See [`docs/ROADMAP.md`](docs/ROADMAP.md) and [`docs/specs/`](docs/specs/) for full specifications and ADRs.
+
+## Reserved money, alerts, and assistant
+
+- Open **Reserved money** on the overview to set aside an amount in an account. Recorded expenses and transfers cannot reduce the balance below its reservations. Release a reservation to use those funds. This does not lock money at your bank. Reservations are device-local and included in encrypted backups.
+- The overview bell shows budget, goal, reservation, balance, and credit-card alerts. Enable device reminders in Alerts for local notifications. New alerts are notified while the app is open, with daily and scheduled reminders delivered by the device.
+- Sign in and open **Home → Money assistant**. Enable it once to share the ledger summary and recent chat with Groq. The last 20 messages are stored on the device per ledger, with the latest 12 sent for context. Clear chat history in the assistant. Proposed expenses, budgets, goals, and reservations require confirmation.
+- The project owner adds a rotated `GROQ_API_KEY` under Supabase **Edge Functions → Secrets**. Never put it in the mobile app or commit it. The `finance-assistant` function uses this server-side key and limits usage to 20 requests per user per UTC day and 500 per project per day. Stay on Groq Free for no paid usage plan.
+- The assistant routes routine requests to GPT-OSS 20B and complex planning requests to GPT-OSS 120B. It tries the other model once if the first is rate-limited or temporarily unavailable before streaming starts. Shared Groq limits can still block both. Requests use the standard on-demand tier and never upgrade the account automatically. Each request can make up to two Groq calls.
+- The microphone uses the device speech service, which may require internet access. Read-aloud uses the device speech engine. Voice availability depends on language support and device settings.
+
+## Latest Android Release
+
+**Local Ledger 2.0.2** is available from the [v2.0.2 GitHub release](https://github.com/Abdullah7498/personal-finance-os-releases/releases/tag/v2.0.2). The app was previously named Personal Finance OS; the Android application ID remains unchanged so existing installs can update.
+
+- Landing page: https://landing-liart-six-33.vercel.app/
+
+- Android version code: `4`
+- APK: [Local-Ledger-v2.0.2.apk](https://github.com/Abdullah7498/personal-finance-os-releases/releases/download/v2.0.2/Local-Ledger-v2.0.2.apk)
+- SHA-256: `6fb226808c30cecfc42ba2adf5a088273d9f000b4f5cb091a8c499af591c3b42`
+- Signing certificate SHA-256: `a148d0432e332b5dc258066eaf9e07ea8e4188629ac6e57aa785063552bba3c5`
 
 ## Repository Structure
 
@@ -25,6 +45,7 @@ src/features/        Feature screens and FinanceProvider state
 src/ui/              Design tokens and UI primitives
 plugins/             Expo config plugins (SQLCipher, backup exclusion, OCR, widget, signing)
 supabase/            PostgreSQL migrations (000001-000006), pgTAP RLS tests, Edge Functions
+landing/             Static Local Ledger product and download page (Vercel)
 tests/               Unit, property-based (fast-check), and SQLite integration tests
 ```
 
@@ -117,4 +138,4 @@ Release signing is wired through [`plugins/withAndroidReleaseSigning.js`](plugin
    apksigner verify --print-certs android/app/build/outputs/apk/release/app-release.apk
    sha256sum android/app/build/outputs/apk/release/app-release.apk
    ```
-5. Public APK binaries are published to the separate releases-only repository [`Abdullah7498/personal-finance-os-releases`](https://github.com/Abdullah7498/personal-finance-os-releases) via `gh release create`.
+5. Publish each version to the separate releases-only repository [`Abdullah7498/personal-finance-os-releases`](https://github.com/Abdullah7498/personal-finance-os-releases), with a matching tag and versioned APK filename. Version 2.0.2 is at [v2.0.2](https://github.com/Abdullah7498/personal-finance-os-releases/releases/tag/v2.0.2).

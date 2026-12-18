@@ -1,23 +1,25 @@
+import { useThemedStyles } from '@/ui/theme';
 import { useRouter, type Href } from 'expo-router';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Bell,
   Eye,
   EyeOff,
-  Lock,
   Plus,
-  ScanLine,
   Settings,
   Sparkles,
+  LockKeyhole,
 } from 'lucide-react-native';
 import React from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { createMoney, formatMoneyParts } from '@/core/money';
 import { CashFlowSparkline } from '@/features/finance/components/CashFlowSparkline';
 import { TransactionRow } from '@/features/finance/components/TransactionRow';
+import { deriveFinanceAlerts } from '@/features/alerts/financeAlerts';
 import { useFinance } from '@/features/finance/FinanceProvider';
 import {
   formatAccountKindLabel,
@@ -30,19 +32,12 @@ import { Button, MoneyText, Surface, Text } from '@/ui/primitives';
 import { colors, layout, radii, spacing } from '@/ui/tokens';
 
 export function CommandCenterScreen() {
+  const styles = useThemedStyles(createStyles);
+  const { width, fontScale } = useWindowDimensions();
+  const stackActions = width < 340 * Math.max(1, fontScale);
   const router = useRouter();
-  const {
-    status,
-    errorMessage,
-    snapshot,
-    privacyHidden,
-    togglePrivacy,
-    retryOpen,
-    loadDemoData,
-    isAuthenticated,
-    syncStatus,
-    pendingOutboxCount,
-  } = useFinance();
+  const { status, errorMessage, snapshot, privacyHidden, togglePrivacy, retryOpen, loadDemoData } =
+    useFinance();
 
   if (status === 'loading') {
     return (
@@ -70,6 +65,14 @@ export function CommandCenterScreen() {
   }
 
   const netWorthDisplay = formatMoneyForDisplay(snapshot.netWorth);
+  // Sort by balance in the ledger reporting currency, highest first.
+  const sortedAccounts = [...snapshot.accounts].sort((a, b) =>
+    a.reportingBalance.amountMinor > b.reportingBalance.amountMinor
+      ? -1
+      : a.reportingBalance.amountMinor < b.reportingBalance.amountMinor
+        ? 1
+        : 0,
+  );
   const liquidAssetsDisplay = formatMoneyForDisplay(snapshot.liquidAssets);
   const liabilitiesDisplay = formatMoneyForDisplay(snapshot.totalLiabilities);
   const monthNetDisplay = formatMoneyForDisplay(snapshot.thisMonthCashFlow.netCashFlow);
@@ -79,49 +82,50 @@ export function CommandCenterScreen() {
   const recentTransactions = snapshot.transactions.slice(0, 6);
   const hasAccounts = snapshot.accounts.length > 0;
 
-  const syncBadgeLabel = !isAuthenticated
-    ? 'Local-only · Encrypted'
-    : syncStatus === 'syncing'
-      ? 'Syncing...'
-      : pendingOutboxCount > 0
-        ? `Offline — ${pendingOutboxCount} changes queued`
-        : syncStatus === 'offline'
-          ? 'Offline — Saved on device'
-          : 'Synced';
-
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Minimal top bar */}
         <View style={styles.topBar}>
-          <Pressable
-            style={styles.brandRow}
-            onPress={() => router.push((isAuthenticated ? '/settings' : '/auth/login') as Href)}
-            accessibilityRole="button"
-            accessibilityLabel="Account and sync status"
-          >
-            <View style={styles.statusDot} />
-            <View style={{ flexShrink: 1 }}>
-              <Text variant="sectionTitle" numberOfLines={1}>
-                {snapshot.ledger.name}
-              </Text>
-              <View style={styles.offlineBadge}>
-                <Lock color={colors.text.tertiary} size={11} strokeWidth={2} />
-                <Text variant="caption" tone="tertiary" numberOfLines={1}>
-                  {syncBadgeLabel}
-                </Text>
-              </View>
-            </View>
-          </Pressable>
+          <View style={styles.brandRow}>
+            <Text variant="sectionTitle" numberOfLines={1}>
+              Overview
+            </Text>
+          </View>
 
           <View style={styles.topActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add transaction"
+              onPress={() => router.push('/transaction/new')}
+              style={({ pressed }) => [
+                styles.headerAction,
+                pressed ? styles.iconBtnPressed : undefined,
+              ]}
+            >
+              <Plus color={colors.accent.primary} size={19} strokeWidth={2} />
+              {width >= 380 * Math.max(1, fontScale) && (
+                <Text variant="bodyMedium" tone="accent">Add</Text>
+              )}
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open alerts"
+              onPress={() => router.push('/alerts' as Href)}
+              style={({ pressed }) => [styles.iconBtn, pressed ? styles.iconBtnPressed : undefined]}
+            >
+              <Bell color={colors.text.secondary} size={20} strokeWidth={2} />
+              {deriveFinanceAlerts(snapshot).length > 0 && <View style={styles.alertDot} />}
+            </Pressable>
+
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Open settings"
               onPress={() => router.push('/settings')}
               style={({ pressed }) => [styles.iconBtn, pressed ? styles.iconBtnPressed : undefined]}
             >
-              <Settings color={colors.text.secondary} size={20} strokeWidth={1.75} />
+              <Settings color={colors.text.secondary} size={20} strokeWidth={2} />
             </Pressable>
 
             <Pressable
@@ -131,27 +135,15 @@ export function CommandCenterScreen() {
               style={({ pressed }) => [styles.iconBtn, pressed ? styles.iconBtnPressed : undefined]}
             >
               {privacyHidden ? (
-                <EyeOff color={colors.text.primary} size={20} strokeWidth={1.75} />
+                <EyeOff color={colors.text.secondary} size={20} strokeWidth={2} />
               ) : (
-                <Eye color={colors.text.secondary} size={20} strokeWidth={1.75} />
+                <Eye color={colors.text.secondary} size={20} strokeWidth={2} />
               )}
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Add transaction"
-              onPress={() => router.push('/transaction/new')}
-              style={({ pressed }) => [
-                styles.addIconBtn,
-                pressed ? styles.addIconBtnPressed : undefined,
-              ]}
-            >
-              <Plus color={colors.text.onAccent} size={20} strokeWidth={2.25} />
             </Pressable>
           </View>
         </View>
 
-        {/* Hero Net Worth — floats directly on pure #000000 AMOLED canvas */}
+        {/* Net worth stays prominent while the rest of the dashboard stays quiet. */}
         <View style={styles.heroBlock}>
           <Text variant="subhead" tone="secondary">
             Net worth
@@ -219,7 +211,7 @@ export function CommandCenterScreen() {
         </View>
 
         {/* Quick action pills */}
-        <View style={styles.quickActionRow}>
+        <View style={[styles.quickActionRow, stackActions && styles.stackedActions]}>
           <Pressable
             accessibilityRole="button"
             onPress={() =>
@@ -227,6 +219,7 @@ export function CommandCenterScreen() {
             }
             style={({ pressed }) => [
               styles.primaryPill,
+              stackActions && styles.stackedPill,
               pressed ? styles.primaryPillPressed : undefined,
             ]}
           >
@@ -243,6 +236,7 @@ export function CommandCenterScreen() {
             }
             style={({ pressed }) => [
               styles.secondaryPill,
+              stackActions && styles.stackedPill,
               pressed ? styles.secondaryPillPressed : undefined,
             ]}
           >
@@ -257,37 +251,25 @@ export function CommandCenterScreen() {
             }
             style={({ pressed }) => [
               styles.secondaryPill,
+              stackActions && styles.stackedPill,
               pressed ? styles.secondaryPillPressed : undefined,
             ]}
           >
-            <ArrowLeftRight color={colors.semantic.transfer} size={16} strokeWidth={2} />
+            <ArrowLeftRight color={colors.text.secondary} size={16} strokeWidth={2} />
             <Text variant="bodyMedium">Transfer</Text>
           </Pressable>
         </View>
 
-        {/* Direct Scan Receipt -> Draft -> Approve & Save entry point */}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Scan receipt"
-          onPress={() => router.push(hasAccounts ? '/receipt/scan' : '/account/new')}
-          style={({ pressed }) => [
-            styles.scanReceiptBar,
-            pressed ? styles.secondaryPillPressed : undefined,
-          ]}
-        >
-          <View style={styles.scanIconWrap}>
-            <ScanLine color={colors.accent.primary} size={17} strokeWidth={2} />
-          </View>
-          <View style={styles.scanCopyCol}>
-            <Text variant="bodyMedium">Scan receipt</Text>
-            <Text variant="caption" tone="secondary">
-              Offline OCR draft · Approve before saving
-            </Text>
-          </View>
-          <Text variant="caption" tone="accent">
-            Scan
-          </Text>
-        </Pressable>
+        <View style={styles.quickActionRow}>
+          <Pressable accessibilityRole="button" onPress={() => router.push('/reservations' as Href)} style={styles.secondaryPill}>
+            <LockKeyhole color={colors.accent.primary} size={17} />
+            <Text variant="bodyMedium">Reserved money</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => router.push('/assistant' as Href)} style={styles.secondaryPill}>
+            <Sparkles color={colors.accent.primary} size={17} />
+            <Text variant="bodyMedium">Money assistant</Text>
+          </Pressable>
+        </View>
 
         {/* Accounts rail or genuine empty state */}
         <View style={styles.section}>
@@ -332,7 +314,7 @@ export function CommandCenterScreen() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.accountsRail}
             >
-              {snapshot.accounts.map(({ account, balance, reportingBalance, creditCard }) => {
+              {sortedAccounts.map(({ account, balance, reportingBalance, creditCard }) => {
                 const Icon = resolveAccountIcon(account.kind);
                 const isCreditCard = account.kind === 'credit_card' && creditCard !== null;
                 const displayMoney = isCreditCard ? creditCard.amountOwed : balance.totalBalance;
@@ -421,6 +403,57 @@ export function CommandCenterScreen() {
                 </Text>
               </Pressable>
             </ScrollView>
+          )}
+        </View>
+
+        {/* Recent activity */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeaderRow}>
+            <Text variant="sectionTitle">Recent activity</Text>
+            {snapshot.transactions.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push('/(tabs)/activity')}
+                style={styles.textActionBtn}
+              >
+                <Text variant="subhead" tone="accent">
+                  See all
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {recentTransactions.length === 0 ? (
+            <Surface level="surface1" radius="md" padding={5} style={styles.emptyCard}>
+              <Text variant="bodyMedium">No transactions yet</Text>
+              <Text variant="subhead" tone="secondary">
+                {hasAccounts
+                  ? 'Record an expense, income, or transfer to see your cash flow update live.'
+                  : 'Create an account first, or load sample data to explore real transactions.'}
+              </Text>
+              {hasAccounts ? (
+                <Button
+                  label="Add transaction"
+                  variant="primary"
+                  onPress={() => router.push('/transaction/new')}
+                />
+              ) : null}
+            </Surface>
+          ) : (
+            <Surface level="surface1" radius="md" style={styles.listSurface}>
+              {recentTransactions.map((stored, idx) => (
+                <TransactionRow
+                  key={stored.aggregate.id}
+                  stored={stored}
+                  accountsById={snapshot.accountsById}
+                  categoriesById={snapshot.categoriesById}
+                  privacyHidden={privacyHidden}
+                  hasReceipt={snapshot.receiptsByTransactionId.has(stored.aggregate.id)}
+                  showDivider={idx < recentTransactions.length - 1}
+                  onPress={(txId) => router.push(`/transaction/${txId}`)}
+                />
+              ))}
+            </Surface>
           )}
         </View>
 
@@ -516,57 +549,6 @@ export function CommandCenterScreen() {
           </Surface>
         </View>
 
-        {/* Recent activity */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeaderRow}>
-            <Text variant="sectionTitle">Recent activity</Text>
-            {snapshot.transactions.length > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => router.push('/(tabs)/activity')}
-                style={styles.textActionBtn}
-              >
-                <Text variant="subhead" tone="accent">
-                  See all
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-
-          {recentTransactions.length === 0 ? (
-            <Surface level="surface1" radius="md" padding={5} style={styles.emptyCard}>
-              <Text variant="bodyMedium">No transactions yet</Text>
-              <Text variant="subhead" tone="secondary">
-                {hasAccounts
-                  ? 'Record an expense, income, or transfer to see your cash flow update live.'
-                  : 'Create an account first, or load sample data to explore real transactions.'}
-              </Text>
-              {hasAccounts ? (
-                <Button
-                  label="Add transaction"
-                  variant="primary"
-                  onPress={() => router.push('/transaction/new')}
-                />
-              ) : null}
-            </Surface>
-          ) : (
-            <Surface level="surface1" radius="md" style={styles.listSurface}>
-              {recentTransactions.map((stored, idx) => (
-                <TransactionRow
-                  key={stored.aggregate.id}
-                  stored={stored}
-                  accountsById={snapshot.accountsById}
-                  categoriesById={snapshot.categoriesById}
-                  privacyHidden={privacyHidden}
-                  hasReceipt={snapshot.receiptsByTransactionId.has(stored.aggregate.id)}
-                  showDivider={idx < recentTransactions.length - 1}
-                  onPress={(txId) => router.push(`/transaction/${txId}`)}
-                />
-              ))}
-            </Surface>
-          )}
-        </View>
-
         {!snapshot.demoDataLoaded && hasAccounts && snapshot.transactions.length === 0 ? (
           <Pressable
             accessibilityRole="button"
@@ -587,292 +569,274 @@ export function CommandCenterScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-  },
-  centerState: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: spacing[6],
-    gap: spacing[3],
-  },
-  errorCard: {
-    width: '100%',
-    gap: spacing[3],
-  },
-  scrollContent: {
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[2],
-    paddingBottom: spacing[8],
-    gap: spacing[6],
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  brandRow: {
-    flex: 1,
-    flexShrink: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-    marginRight: spacing[2],
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
-  },
-  offlineBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  topActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  iconBtn: {
-    width: layout.minTouchTarget,
-    height: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconBtnPressed: {
-    backgroundColor: colors.bg.surface3,
-  },
-  addIconBtn: {
-    width: layout.minTouchTarget,
-    height: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addIconBtnPressed: {
-    backgroundColor: colors.accent.pressed,
-  },
-  heroBlock: {
-    gap: spacing[1],
-    paddingVertical: spacing[2],
-  },
-  heroDeltaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    marginTop: spacing[1],
-  },
-  heroSplitRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[4],
-    marginTop: spacing[2],
-    paddingTop: spacing[2],
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border.hairline,
-  },
-  heroSplitItem: {
-    gap: 2,
-  },
-  heroSplitDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 26,
-    backgroundColor: colors.border.hairline,
-  },
-  quickActionRow: {
-    flexDirection: 'row',
-    gap: spacing[2],
-  },
-  primaryPill: {
-    flex: 1.15,
-    minHeight: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: spacing[3],
-  },
-  primaryPillPressed: {
-    backgroundColor: colors.accent.pressed,
-  },
-  secondaryPill: {
-    flex: 1,
-    minHeight: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: spacing[3],
-  },
-  secondaryPillPressed: {
-    backgroundColor: colors.bg.surface3,
-  },
-  scanReceiptBar: {
-    minHeight: 56,
-    borderRadius: radii.md,
-    backgroundColor: colors.bg.surface1,
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[3],
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-  },
-  scanIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: radii.sm,
-    backgroundColor: colors.accent.subtle,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  scanCopyCol: {
-    flex: 1,
-    gap: 2,
-  },
-  section: {
-    gap: spacing[3],
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing[1],
-  },
-  textActionBtn: {
-    minHeight: 36,
-    justifyContent: 'center',
-    paddingHorizontal: spacing[1],
-  },
-  accountsRail: {
-    gap: spacing[3],
-    paddingRight: spacing[2],
-  },
-  accountCard: {
-    width: 172,
-    backgroundColor: colors.bg.surface1,
-    borderRadius: radii.md,
-    padding: spacing[4],
-    gap: spacing[3],
-  },
-  accountCardPressed: {
-    backgroundColor: colors.bg.surface2,
-  },
-  accountTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  accountIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  creditCardIconBox: {
-    backgroundColor: colors.semantic.warningSubtle,
-  },
-  accountMeta: {
-    gap: 2,
-  },
-  accountBalanceWrap: {
-    gap: 2,
-    marginTop: spacing[1],
-  },
-  addAccountTile: {
-    width: 120,
-    backgroundColor: colors.bg.surface1,
-    borderRadius: radii.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[2],
-    padding: spacing[4],
-  },
-  cashFlowCard: {
-    gap: spacing[4],
-  },
-  cashFlowTotalsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[4],
-  },
-  cashFlowCol: {
-    flex: 1,
-    gap: spacing[1],
-  },
-  cashFlowDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 32,
-    backgroundColor: colors.border.hairline,
-  },
-  topCategoriesWrap: {
-    gap: spacing[3],
-    paddingTop: spacing[2],
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border.hairline,
-  },
-  categoryRow: {
-    gap: 6,
-  },
-  categoryLabelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-  },
-  categoryTitleWrap: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  categoryDot: {
-    width: 8,
-    height: 8,
-    borderRadius: radii.pill,
-  },
-  progressTrack: {
-    height: 4,
-    borderRadius: radii.xs,
-    backgroundColor: colors.bg.surface4,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: radii.xs,
-  },
-  listSurface: {
-    overflow: 'hidden',
-  },
-  emptyCard: {
-    gap: spacing[3],
-  },
-  emptyActions: {
-    gap: spacing[2],
-    marginTop: spacing[1],
-  },
-  demoBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    backgroundColor: colors.bg.surface1,
-    borderRadius: radii.md,
-    padding: spacing[4],
-  },
-});
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+    },
+    centerState: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: spacing[6],
+      gap: spacing[3],
+    },
+    errorCard: {
+      width: '100%',
+      gap: spacing[3],
+    },
+    scrollContent: {
+      paddingHorizontal: spacing[4],
+      paddingTop: spacing[2],
+      paddingBottom: spacing[8],
+      gap: spacing[6],
+    },
+    topBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    brandRow: {
+      flex: 1,
+      flexShrink: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[3],
+      marginRight: spacing[2],
+    },
+    topActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    iconBtn: {
+      width: layout.minTouchTarget,
+      height: layout.minTouchTarget,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    iconBtnPressed: {
+      opacity: 0.55,
+    },
+    headerAction: {
+      minHeight: 38,
+      paddingHorizontal: spacing[3],
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[1],
+    },
+    heroBlock: {
+      gap: spacing[1],
+      paddingVertical: spacing[2],
+    },
+    heroDeltaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+      marginTop: spacing[1],
+    },
+    heroSplitRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[4],
+      marginTop: spacing[2],
+      paddingTop: spacing[2],
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border.hairline,
+    },
+    heroSplitItem: {
+      gap: 2,
+    },
+    heroSplitDivider: {
+      width: StyleSheet.hairlineWidth,
+      height: 26,
+      backgroundColor: colors.border.hairline,
+    },
+    quickActionRow: {
+      flexDirection: 'row',
+      gap: spacing[2],
+    },
+    alertDot: {
+      position: 'absolute',
+      top: 8,
+      right: 8,
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: colors.accent.primary,
+    },
+    stackedActions: {
+      flexDirection: 'column',
+    },
+    stackedPill: {
+      flex: 0,
+    },
+    primaryPill: {
+      flex: 1,
+      minHeight: layout.minTouchTarget,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.primary,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingHorizontal: spacing[1],
+    },
+    primaryPillPressed: {
+      backgroundColor: colors.accent.pressed,
+    },
+    secondaryPill: {
+      flex: 1,
+      minHeight: layout.minTouchTarget,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingHorizontal: spacing[1],
+    },
+    secondaryPillPressed: {
+      backgroundColor: colors.bg.surface3,
+    },
+    section: {
+      gap: spacing[3],
+    },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing[1],
+    },
+    textActionBtn: {
+      minHeight: 36,
+      justifyContent: 'center',
+      paddingHorizontal: spacing[1],
+    },
+    accountsRail: {
+      gap: spacing[3],
+      paddingRight: spacing[2],
+    },
+    accountCard: {
+      width: 172,
+      backgroundColor: colors.bg.surface1,
+      borderRadius: radii.md,
+      padding: spacing[4],
+      gap: spacing[3],
+    },
+    accountCardPressed: {
+      backgroundColor: colors.bg.surface2,
+    },
+    accountTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    accountIconBox: {
+      width: 28,
+      height: 28,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    creditCardIconBox: {
+      backgroundColor: 'transparent',
+    },
+    accountMeta: {
+      gap: 2,
+    },
+    accountBalanceWrap: {
+      gap: 2,
+      marginTop: spacing[1],
+    },
+    addAccountTile: {
+      width: 120,
+      backgroundColor: colors.bg.surface1,
+      borderRadius: radii.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+      padding: spacing[4],
+    },
+    cashFlowCard: {
+      gap: spacing[4],
+    },
+    cashFlowTotalsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[4],
+    },
+    cashFlowCol: {
+      flex: 1,
+      gap: spacing[1],
+    },
+    cashFlowDivider: {
+      width: StyleSheet.hairlineWidth,
+      height: 32,
+      backgroundColor: colors.border.hairline,
+    },
+    topCategoriesWrap: {
+      gap: spacing[3],
+      paddingTop: spacing[2],
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border.hairline,
+    },
+    categoryRow: {
+      gap: 6,
+    },
+    categoryLabelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[2],
+    },
+    categoryTitleWrap: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    categoryDot: {
+      width: 8,
+      height: 8,
+      borderRadius: radii.pill,
+    },
+    progressTrack: {
+      height: 4,
+      borderRadius: radii.xs,
+      backgroundColor: colors.bg.surface4,
+      overflow: 'hidden',
+    },
+    progressFill: {
+      height: '100%',
+      borderRadius: radii.xs,
+    },
+    listSurface: {
+      overflow: 'hidden',
+    },
+    emptyCard: {
+      gap: spacing[3],
+    },
+    emptyActions: {
+      gap: spacing[2],
+      marginTop: spacing[1],
+    },
+    demoBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+      backgroundColor: colors.bg.surface1,
+      borderRadius: radii.md,
+      padding: spacing[4],
+    },
+  });
+}

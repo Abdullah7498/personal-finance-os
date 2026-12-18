@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Eye, EyeOff, Plus, Search, SlidersHorizontal, X } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
@@ -44,6 +45,7 @@ interface DateSection {
 }
 
 export function TransactionsScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const params = useLocalSearchParams<{
     accountId?: string;
@@ -594,7 +596,9 @@ export function TransactionsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -634,12 +638,12 @@ const styles = StyleSheet.create({
     width: layout.minTouchTarget,
     height: layout.minTouchTarget,
     borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.accent.action,
     alignItems: 'center',
     justifyContent: 'center',
   },
   addIconBtnPressed: {
-    backgroundColor: colors.accent.pressed,
+    backgroundColor: colors.accent.actionPressed,
   },
   listContent: {
     paddingHorizontal: spacing[4],
@@ -751,4 +755,5 @@ const styles = StyleSheet.create({
     gap: spacing[2],
     marginTop: spacing[1],
   },
-});
+  });
+}

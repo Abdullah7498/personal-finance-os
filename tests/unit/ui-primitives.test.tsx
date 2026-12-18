@@ -42,7 +42,7 @@ describe('UI primitives', () => {
     expect(onPress).toHaveBeenCalledTimes(1);
   });
 
-  it('renders Surface, ListRow, and Text with AMOLED dark tokens', async () => {
+  it('renders Surface, ListRow, and Text with dark tokens', async () => {
     const { getByText } = await render(
       <Surface level="surface1" radius="md">
         <ListRow
@@ -55,7 +55,7 @@ describe('UI primitives', () => {
     expect(getByText('Meezan Bank')).toBeTruthy();
     expect(getByText('PKR account')).toBeTruthy();
     expect(getByText('Rs 390,450')).toBeTruthy();
-    expect(colors.bg.canvas).toBe('#000000');
+    expect(colors.bg.canvas).toBe('#0B0F14');
   });
 
   it('renders KeyboardAwareScrollView with keyboardShouldPersistTaps="handled" for form inputs', async () => {

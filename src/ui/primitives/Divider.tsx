@@ -8,12 +8,12 @@ export interface DividerProps {
 }
 
 export function Divider({ insetLeft = spacing[4] }: DividerProps) {
-  return <View style={[styles.line, insetLeft > 0 ? { marginLeft: insetLeft } : undefined]} />;
+  return (
+    <View
+      style={[
+        { height: StyleSheet.hairlineWidth, backgroundColor: colors.border.hairline },
+        insetLeft > 0 ? { marginLeft: insetLeft } : undefined,
+      ]}
+    />
+  );
 }
-
-const styles = StyleSheet.create({
-  line: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: colors.border.hairline,
-  },
-});

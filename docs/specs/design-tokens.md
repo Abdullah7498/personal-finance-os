@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Finalized (Stage 2) |
-| **Theme** | Dark-only AMOLED V1 (pure `#000000` canvas, mineral charcoal surfaces, jewel emerald accent) |
+| **Status** | Active implementation: dual theme |
+| **Theme** | Light, dark, or system preference; ink, paper, and jade |
 | **Typography** | **Mona Sans** (SIL OFL 1.1, $0) with tabular lining figures (`tnum`) |
 | **Related** | [architecture-decisions.md](architecture-decisions.md) (ADR-0025) · [data-model.md](data-model.md) (account/category color tokens) |
 
@@ -11,11 +11,13 @@
 
 ## 1. Visual identity & design principles
 
-Personal Finance OS is a calm, instrument-grade financial ledger — closer to an Apple Stocks/Wallet screen and Revolut's typographic clarity than a gamified budgeting app.
+Personal Finance OS is a clear, composed finance app built from three hues: deep ink, paper, and jade. Light and dark modes shift the values of those hues while keeping their identity consistent. Jade marks actions and positive movement; labels, signs, and icons communicate transfers, warnings, and destructive actions without adding unrelated colors. Mona Sans and Lucide line icons keep numbers and controls consistent.
 
-1. **True AMOLED black, stepped charcoal depth.** `#000000` is the primary canvas so OLED pixels switch off. Hierarchy comes from four subtle charcoal surface steps (`surface.1`–`surface.4`) rather than borders, drop shadows, or gradient washes.
+The original dark-only palette and review notes below are historical. The active palette is defined in `src/ui/tokens/colors.ts`; the theme preference is managed by `src/ui/theme/ThemeProvider.tsx` and can be set to Light, Dark, or System in Settings.
+
+1. **Ink-led surfaces.** Deep blue-green ink anchors dark mode; paper and restrained ink tints create depth in both modes without gradients or heavy shadows.
 2. **One memorable focal point.** Spend visual weight on the primary balance display (generous scale, tight tracking, tabular figures, quiet decimal treatment) and keep surrounding chrome restrained.
-3. **Emerald means action or gain — never wallpaper.** Emerald (`#22C98B`) appears on primary CTAs, positive inflows, active budget progress, and selected chart highlights. Expenses are set in neutral primary ink (`#F3F6F4`) with a true minus sign (`−`), **not** alarm red; coral (`#FF7A6B`) is reserved strictly for overspent budgets, destructive actions, and errors.
+3. **Jade is the signature.** Jade appears on primary CTAs, positive inflows, and selected chart marks. Expense values remain neutral and use a true minus sign (`−`). Warnings, transfers, and destructive actions use neutral ink and explicit labels/icons.
 4. **Discipline against generic dark-mode clichés.** No tracked-out ALL-CAPS eyebrows above headings, no glowing neon accents, no uniform SaaS card grids with identical radii, no middle-dot metadata strings, and no decorative `→` arrows appended to buttons.
 5. **Restrained, tactile motion.** Motion answers touch (sheet springs, keypad haptics, chart scrub crosshair) rather than auto-animating every list item on mount. Respects OS Reduced Motion.
 
@@ -23,7 +25,20 @@ Personal Finance OS is a calm, instrument-grade financial ledger — closer to a
 
 ## 2. Color tokens
 
-### 2.1 Core palette (verified WCAG contrast)
+### Current light and dark palettes
+
+| Role | Light | Dark |
+|---|---|---|
+| Canvas | `#F2F5F4` | `#101B24` |
+| Surface | `#FFFFFF` | `#172631` |
+| Raised surface | `#E8EEEC` | `#20323E` |
+| Primary text | `#142934` | `#EDF3F2` |
+| Secondary text | `#50636A` | `#B4C2C4` |
+| Action | `#16785F` | `#54C7A2` |
+| Income | `#16785F` | `#54C7A2` |
+| Spending amount | `#142934` | `#EDF3F2` |
+
+### Archived V1 palette (historical)
 
 | Token | Hex | Role | Contrast vs `#000000` | Contrast vs `surface.1` |
 |---|---|---|---|---|
@@ -39,7 +54,7 @@ Personal Finance OS is a calm, instrument-grade financial ledger — closer to a
 | `text.tertiary` | `#88918D` | Captions, axis labels, muted paisa suffix | **6.48 (AA)** | **5.80 (AA)** |
 | `text.disabled` | `#4C5350` | Disabled controls only (never body text) | 2.66 | 2.38 |
 
-### 2.2 Accent & semantic tokens
+### Archived V1 accent & semantic tokens
 
 | Token | Hex | Role | Contrast |
 |---|---|---|---|
@@ -58,7 +73,7 @@ Personal Finance OS is a calm, instrument-grade financial ledger — closer to a
 | `semantic.infoSubtle` | `rgba(111, 168, 255, 0.14)` | Transfer badge / sync notice fill | — |
 | `scrim.modal` | `rgba(0, 0, 0, 0.72)` | Backdrop behind bottom sheets and dialogs | — |
 
-### 2.3 Category, account & chart palette (stored by token name in DB)
+### Archived V1 category, account & chart palette
 
 Accounts, categories, and goals store these token keys (never raw hex values) in `color`, ensuring consistent contrast and future theme adaptability. All tokens exceed 4.6:1 contrast on `bg.surface.1`.
 

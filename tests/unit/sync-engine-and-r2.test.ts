@@ -359,3 +359,106 @@ describe('M5-B Bidirectional outbox sync & R2 receipt sync', () => {
     }
   });
 });
+
+test('queues existing reservations and applies remote reservation changes', async () => {
+  const { runtime, cleanup } = await openTestRuntime();
+  try {
+    runtime.ensureDefaultCashAccount();
+    const snapshot = runtime.getSnapshot();
+    const account = snapshot.accounts.find((a) => a.account.kind === 'cash')!.account;
+    const id = '01aa0001-1111-7111-8111-111111111111';
+    runtime.db.driver.run(
+      'INSERT INTO reservations (id, ledger_id, account_id, name, amount_minor, created_at) VALUES (?, ?, ?, ?, ?, ?);',
+      [id, snapshot.ledger.id, account.id, 'Existing', 12345, 1800000000000],
+    );
+    runtime.queueUnsyncedReservations();
+    runtime.queueUnsyncedReservations();
+    expect(
+      runtime.outboxRepo.listAll().filter((e) => e.entity === 'reservation' && e.entityId === id),
+    ).toHaveLength(1);
+
+    const remoteId = '01aa0002-1111-7111-8111-111111111111';
+    const supabase = {
+      schema: () => ({
+        rpc: async () => ({
+          error: null,
+          data: {
+            scopes: [
+              {
+                type: 'ledger',
+                id: snapshot.ledger.id,
+                next_cursor: 100,
+                has_more: false,
+                changes: [
+                  {
+                    entity: 'reservation',
+                    entity_id: remoteId,
+                    version: 100,
+                    row: {
+                      id: remoteId,
+                      ledger_id: snapshot.ledger.id,
+                      account_id: account.id,
+                      name: 'Remote',
+                      amount_minor: '2500',
+                      remind_on: null,
+                      version: 100,
+                      created_at: '2026-12-12T09:00:00Z',
+                      updated_at: '2026-12-12T09:00:00Z',
+                      deleted_at: null,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      }),
+    } as never;
+    await pullRemoteChanges({
+      supabase,
+      runtime,
+      deviceId: DEVICE_ID,
+      ledgerId: snapshot.ledger.id,
+    });
+    expect(runtime.getSnapshot().reservations.find((r) => r.id === remoteId)?.amountMinor).toBe(
+      2500n,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('merges untouched duplicate local defaults while retaining transaction references', async () => {
+  const { runtime, cleanup } = await openTestRuntime();
+  try {
+    runtime.ensureDefaultCashAccount();
+    const snapshot = runtime.getSnapshot();
+    const category = snapshot.categories.find(
+      (c) => c.kind === 'expense' && c.slug === 'expense.groceries',
+    )!;
+    const account = snapshot.accounts[0]!.account;
+    const oldId = assertUuid('01aa0003-1111-7111-8111-111111111111');
+    runtime.db.driver.run(
+      `INSERT INTO categories (id, ledger_id, name, kind, parent_id, icon, color, slug, is_system,
+       is_unmodified_seed, sort_key, created_at, updated_at, version, field_clock, last_mutation_id, origin_device_id)
+       SELECT ?, ledger_id, name, kind, parent_id, icon, color, NULL, 1, 1, sort_key,
+       created_at, updated_at, 0, field_clock, last_mutation_id, origin_device_id FROM categories WHERE id = ?;`,
+      [oldId, category.id],
+    );
+    const tx = runtime.createCategorizedTransaction({
+      type: 'expense',
+      accountId: account.id,
+      categoryId: oldId,
+      amountMinorPositive: 100n,
+      localDate: '2026-12-12',
+    });
+    runtime.categoryRepo.mergeLocalSeedDuplicates(snapshot.ledger.id);
+    expect(runtime.categoryRepo.getById(snapshot.ledger.id, oldId)).toBeNull();
+    expect(
+      runtime.transactionRepo.getById(snapshot.ledger.id, tx.aggregate.id)?.aggregate.lines[0]
+        ?.categoryId,
+    ).toBe(category.id);
+  } finally {
+    cleanup();
+  }
+});

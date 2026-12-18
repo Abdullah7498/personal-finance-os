@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useRouter } from 'expo-router';
 import { ChevronLeft, Pencil, Plus } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
@@ -54,6 +55,7 @@ function CategoryGlyph({
 }
 
 export function CategoriesScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const { status, snapshot, createCategory, updateCategory } = useFinance();
 
@@ -341,7 +343,9 @@ export function CategoriesScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -383,12 +387,12 @@ const styles = StyleSheet.create({
     width: layout.minTouchTarget,
     height: layout.minTouchTarget,
     borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.accent.action,
     alignItems: 'center',
     justifyContent: 'center',
   },
   addIconBtnPressed: {
-    backgroundColor: colors.accent.pressed,
+    backgroundColor: colors.accent.actionPressed,
   },
   segmentContainer: {
     paddingHorizontal: layout.screenGutter,
@@ -504,4 +508,5 @@ const styles = StyleSheet.create({
   footnote: {
     paddingHorizontal: spacing[1],
   },
-});
+  });
+}

@@ -28,17 +28,15 @@ export function Surface({
         { backgroundColor: colors.bg[level] },
         radius ? { borderRadius: radii[radius] } : undefined,
         padding ? { padding: spacing[padding] } : undefined,
-        hairlineBorder ? styles.hairline : undefined,
+        hairlineBorder
+          ? {
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: colors.border.hairline,
+            }
+          : undefined,
         style,
       ]}
       {...rest}
     />
   );
 }
-
-const styles = StyleSheet.create({
-  hairline: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-  },
-});

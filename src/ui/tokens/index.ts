@@ -1,4 +1,5 @@
-export { colors } from './colors';
+export { colors, applyColorMode } from './colors';
+export type { ThemeColorMode } from './colors';
 export type { ChartColorToken } from './colors';
 export { fontFamilies, typography } from './typography';
 export type { FontFamilyKey, TypographyRole } from './typography';

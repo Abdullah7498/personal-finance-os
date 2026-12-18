@@ -24,8 +24,8 @@ function applyReleaseSigningToBuildGradle(contents) {
   }
 
   next = next.replace(
-    /(release\s*\{[\s\S]*?\n\s*)signingConfig\s+signingConfigs\.debug/,
-    '$1signingConfig (signingConfigs.release.storeFile != null ? signingConfigs.release : signingConfigs.debug)',
+    /(buildTypes\s*\{[\s\S]*?\n\s*release\s*\{[\s\S]*?\n\s*)signingConfig\s+signingConfigs\.debug/,
+    '$1signingConfig signingConfigs.release',
   );
 
   return next;

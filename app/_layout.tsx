@@ -14,11 +14,14 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { FinanceProvider } from '@/features/finance/FinanceProvider';
+import { NotificationBridge } from '@/features/alerts/NotificationBridge';
 import { colors } from '@/ui/tokens';
+import { ThemeProvider, useTheme } from '@/ui/theme';
 
 void SplashScreen.preventAutoHideAsync();
 
-export default function RootLayout() {
+function RootApp() {
+  const { resolvedTheme } = useTheme();
   const [fontsLoaded, fontError] = useFonts({
     MonaSans_400Regular,
     MonaSans_500Medium,
@@ -28,7 +31,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     void SystemUI.setBackgroundColorAsync(colors.bg.canvas);
-  }, []);
+  }, [resolvedTheme]);
 
   useEffect(() => {
     if (fontsLoaded || fontError) {
@@ -44,7 +47,8 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.bg.canvas }}>
       <SafeAreaProvider>
         <FinanceProvider>
-          <StatusBar style="light" />
+          <NotificationBridge />
+          <StatusBar style={resolvedTheme === 'dark' ? 'light' : 'dark'} />
           <Stack
             screenOptions={{
               headerShown: false,
@@ -75,6 +79,10 @@ export default function RootLayout() {
               name="goal/new"
               options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
             />
+            <Stack.Screen
+              name="reservation/new"
+              options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+            />
             <Stack.Screen name="goal/[id]" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="settings" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="categories" options={{ animation: 'slide_from_right' }} />
@@ -87,5 +95,13 @@ export default function RootLayout() {
         </FinanceProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <ThemeProvider>
+      <RootApp />
+    </ThemeProvider>
   );
 }

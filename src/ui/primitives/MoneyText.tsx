@@ -18,6 +18,7 @@ export interface MoneyTextProps extends Omit<RNTextProps, 'children'> {
   kind?: MoneySignKind;
   variant?: MoneyRole;
   privacyHidden?: boolean;
+  inverse?: boolean;
   align?: 'left' | 'center' | 'right';
 }
 
@@ -54,12 +55,13 @@ export function MoneyText({
   kind = 'neutral',
   variant = 'amountRow',
   privacyHidden = false,
+  inverse = false,
   align,
   style,
   accessibilityLabel,
   ...rest
 }: MoneyTextProps) {
-  const mainColor = resolveColor(kind);
+  const mainColor = inverse ? colors.text.onAccent : resolveColor(kind);
   const prefix = resolvePrefix(kind);
   const roleStyle = typography[variant];
   const isHero = variant === 'balanceHero';
@@ -69,7 +71,12 @@ export function MoneyText({
       <RNText
         accessibilityLabel={accessibilityLabel ?? 'Amount hidden'}
         maxFontSizeMultiplier={1.3}
-        style={[roleStyle, { color: mainColor }, align ? { textAlign: align } : undefined, style]}
+        style={[
+          roleStyle,
+          { color: mainColor, flexShrink: 1 },
+          align ? { textAlign: align } : undefined,
+          style,
+        ]}
         {...rest}
       >
         {'\u2022\u2022\u2022\u2022\u2022\u2022'}
@@ -84,14 +91,22 @@ export function MoneyText({
         `${prefix}${currencyLabel} ${majorFormatted}${minorFormatted ? `.${minorFormatted}` : ''}`
       }
       maxFontSizeMultiplier={1.3}
-      style={[roleStyle, { color: mainColor }, align ? { textAlign: align } : undefined, style]}
+      style={[
+        roleStyle,
+        { color: mainColor, flexShrink: 1 },
+        align ? { textAlign: align } : undefined,
+        style,
+      ]}
       {...rest}
     >
       {prefix}
       <RNText
         style={
           isHero
-            ? { color: colors.text.secondary, fontSize: Math.round(roleStyle.fontSize * 0.65) }
+            ? {
+                color: inverse ? colors.text.onAccent : colors.text.secondary,
+                fontSize: Math.round(roleStyle.fontSize * 0.65),
+              }
             : undefined
         }
       >
@@ -99,7 +114,9 @@ export function MoneyText({
       </RNText>
       {majorFormatted}
       {minorFormatted ? (
-        <RNText style={{ color: colors.text.tertiary }}>.{minorFormatted}</RNText>
+        <RNText style={{ color: inverse ? colors.text.onAccent : colors.text.tertiary }}>
+          .{minorFormatted}
+        </RNText>
       ) : null}
     </RNText>
   );

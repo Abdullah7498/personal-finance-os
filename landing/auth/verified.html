@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f2f5f4" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Email verification — Vaultline</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="verification-page">
+    <header class="site-header">
+      <div class="nav-wrap">
+        <a class="brand" href="/" aria-label="Vaultline home">
+          <img src="/assets/icon.png" width="38" height="38" alt="" />
+          <span>Vaultline</span>
+        </a>
+        <a class="verification-home" href="/">Back to home</a>
+      </div>
+    </header>
+    <main class="verification-main">
+      <section class="verification-card" aria-live="polite" aria-labelledby="verification-title">
+        <div class="verification-mark" id="verification-mark" aria-hidden="true">…</div>
+        <p class="verification-home" id="verification-eyebrow">Account security</p>
+        <h1 id="verification-title">Checking your email link</h1>
+        <p class="verification-message" id="verification-message">
+          One moment while we confirm your email address.
+        </p>
+        <a class="button button-primary verification-button" id="verification-open-app" href="pfos://auth/login" hidden>
+          Open Vaultline
+        </a>
+        <a class="verification-secondary" href="/" id="verification-home-link" hidden>Return to the Vaultline website</a>
+      </section>
+    </main>
+    <script>
+      (() => {
+        const query = new URLSearchParams(window.location.search);
+        const hash = new URLSearchParams(window.location.hash.slice(1));
+        const get = (key) => query.get(key) || hash.get(key);
+        const code = get('code');
+        const accessToken = get('access_token');
+        const authError = get('error_description') || get('error');
+        const title = document.getElementById('verification-title');
+        const eyebrow = document.getElementById('verification-eyebrow');
+        const message = document.getElementById('verification-message');
+        const mark = document.getElementById('verification-mark');
+        const openApp = document.getElementById('verification-open-app');
+        const homeLink = document.getElementById('verification-home-link');
+
+        if (authError) {
+          eyebrow.textContent = 'Link not completed';
+          title.textContent = 'This link could not be verified';
+          message.textContent = 'The link may have expired or already been used. Request a new confirmation email from Vaultline and try again.';
+          mark.textContent = '!';
+          mark.classList.add('verification-mark-error');
+        } else if (code || accessToken) {
+          eyebrow.textContent = 'Email confirmation';
+          mark.textContent = '✓';
+          title.textContent = 'You’re all set';
+          message.textContent = code
+            ? 'Your email is verified. Open Vaultline to sign in automatically on the device where you created your account.'
+            : 'Your email is verified. Open Vaultline and sign in with your email and password.';
+          openApp.hidden = false;
+          homeLink.hidden = false;
+          if (code) {
+            openApp.href = `pfos://auth/callback?code=${encodeURIComponent(code)}`;
+          }
+        } else {
+          eyebrow.textContent = 'Link not completed';
+          title.textContent = 'This link is missing information';
+          message.textContent = 'Open the full confirmation link from your email. If it has expired, request a new one from Vaultline.';
+          mark.textContent = '!';
+          mark.classList.add('verification-mark-error');
+        }
+
+        // Keep authentication data out of browser history after preparing the app handoff.
+        window.history.replaceState({}, document.title, window.location.pathname);
+      })();
+    </script>
+  </body>
+</html>

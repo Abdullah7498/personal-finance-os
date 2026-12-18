@@ -1,3 +1,4 @@
+import { useThemedStyles } from '@/ui/theme';
 import { useRouter } from 'expo-router';
 import {
   CheckCircle2,
@@ -45,6 +46,7 @@ interface SelectedRestoreSource {
 }
 
 export function BackupScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const {
     status,
@@ -279,8 +281,7 @@ export function BackupScreen() {
         <Surface level="surface1" radius="md" padding={4} style={styles.infoBanner}>
           <Lock color={colors.accent.primary} size={18} strokeWidth={2} />
           <Text variant="caption" tone="secondary" style={styles.flexText}>
-            Backups use authenticated AES-256-GCM with scrypt key derivation and atomic SHA-256
-            read-back verification. Raw SQLite files and passphrases are never exposed or uploaded.
+            Encrypted archive, saved only where you choose. Your passphrase is never uploaded.
           </Text>
         </Surface>
 
@@ -384,7 +385,7 @@ export function BackupScreen() {
               <View style={styles.busyRow}>
                 <ActivityIndicator size="small" color={colors.accent.primary} />
                 <Text variant="caption" tone="secondary">
-                  Deriving key (scrypt) and encrypting AES-256-GCM archive...
+                  Securing your backup…
                 </Text>
               </View>
             ) : null}
@@ -634,199 +635,202 @@ export function BackupScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-  },
-  centerState: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: spacing[6],
-    gap: spacing[3],
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: layout.screenGutter,
-    paddingTop: spacing[2],
-    paddingBottom: spacing[3],
-  },
-  headerTitle: {
-    flex: 1,
-    textAlign: 'center',
-  },
-  headerSpacer: {
-    width: layout.minTouchTarget,
-  },
-  iconBtn: {
-    width: layout.minTouchTarget,
-    height: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconBtnPressed: {
-    backgroundColor: colors.bg.surface2,
-  },
-  scrollContent: {
-    paddingHorizontal: layout.screenGutter,
-    paddingBottom: spacing[10],
-    gap: spacing[5],
-  },
-  infoBanner: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[3],
-  },
-  flexText: {
-    flex: 1,
-  },
-  section: {
-    gap: spacing[3],
-  },
-  sectionHeading: {
-    paddingHorizontal: spacing[1],
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing[1],
-    gap: spacing[2],
-  },
-  pickFilePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1] + 2,
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 2,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-  },
-  card: {
-    gap: spacing[4],
-  },
-  fieldGroup: {
-    gap: spacing[2],
-  },
-  fieldHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-  },
-  eyeBtn: {
-    padding: spacing[1],
-  },
-  input: {
-    ...typography.body,
-    color: colors.text.primary,
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[3],
-  },
-  strengthRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  strengthDot: {
-    width: 8,
-    height: 8,
-    borderRadius: radii.pill,
-  },
-  busyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2] + 2,
-  },
-  successBox: {
-    gap: spacing[2] + 2,
-  },
-  successHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  exportPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: spacing[1] + 2,
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2],
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-  },
-  errorBanner: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-    backgroundColor: colors.semantic.dangerSubtle,
-    borderRadius: radii.sm,
-    padding: spacing[3],
-  },
-  verifyBox: {
-    gap: spacing[3],
-  },
-  previewBox: {
-    gap: spacing[3],
-  },
-  previewGrid: {
-    gap: spacing[1],
-  },
-  vaultHeader: {
-    paddingTop: spacing[1],
-  },
-  vaultList: {
-    gap: spacing[1],
-  },
-  vaultRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: spacing[2] + 2,
-    gap: spacing[2] + 2,
-  },
-  vaultLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-    minWidth: 0,
-  },
-  fileIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  vaultCopy: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  vaultActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  restoreChip: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 2,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-  },
-});
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    screen: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+    },
+    centerState: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: spacing[6],
+      gap: spacing[3],
+    },
+    topBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: layout.screenGutter,
+      paddingTop: spacing[2],
+      paddingBottom: spacing[3],
+    },
+    headerTitle: {
+      flex: 1,
+      textAlign: 'center',
+    },
+    headerSpacer: {
+      width: layout.minTouchTarget,
+    },
+    iconBtn: {
+      width: layout.minTouchTarget,
+      height: layout.minTouchTarget,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    iconBtnPressed: {
+      backgroundColor: colors.bg.surface2,
+    },
+    scrollContent: {
+      paddingHorizontal: layout.screenGutter,
+      paddingBottom: spacing[10],
+      gap: spacing[5],
+    },
+    infoBanner: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing[3],
+    },
+    flexText: {
+      flex: 1,
+    },
+    section: {
+      gap: spacing[3],
+    },
+    sectionHeading: {
+      paddingHorizontal: spacing[1],
+    },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing[1],
+      gap: spacing[2],
+    },
+    pickFilePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[1] + 2,
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[1] + 2,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+    },
+    card: {
+      gap: spacing[4],
+    },
+    fieldGroup: {
+      gap: spacing[2],
+    },
+    fieldHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[2],
+    },
+    eyeBtn: {
+      padding: spacing[1],
+    },
+    input: {
+      ...typography.body,
+      color: colors.text.primary,
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      paddingHorizontal: spacing[4],
+      paddingVertical: spacing[3],
+    },
+    strengthRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    strengthDot: {
+      width: 8,
+      height: 8,
+      borderRadius: radii.pill,
+    },
+    busyRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2] + 2,
+    },
+    successBox: {
+      gap: spacing[2] + 2,
+    },
+    successHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    exportPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'flex-start',
+      gap: spacing[1] + 2,
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[2],
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+    },
+    errorBanner: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing[2],
+      backgroundColor: colors.semantic.dangerSubtle,
+      borderRadius: radii.sm,
+      padding: spacing[3],
+    },
+    verifyBox: {
+      gap: spacing[3],
+    },
+    previewBox: {
+      gap: spacing[3],
+    },
+    previewGrid: {
+      gap: spacing[1],
+    },
+    vaultHeader: {
+      paddingTop: spacing[1],
+    },
+    vaultList: {
+      gap: spacing[1],
+    },
+    vaultRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingVertical: spacing[2] + 2,
+      gap: spacing[2] + 2,
+    },
+    vaultLeft: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[3],
+      minWidth: 0,
+    },
+    fileIconBox: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.sm,
+      backgroundColor: colors.bg.surface2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    vaultCopy: {
+      flex: 1,
+      gap: 2,
+      minWidth: 0,
+    },
+    vaultActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    restoreChip: {
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[1] + 2,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+    },
+  });
+}

@@ -1,3 +1,4 @@
+import { useTheme, useThemedStyles } from '@/ui/theme';
 import { useRouter, type Href } from 'expo-router';
 import {
   ChevronLeft,
@@ -8,6 +9,9 @@ import {
   KeyRound,
   Lock,
   RotateCcw,
+  Sun,
+  Moon,
+  Smartphone,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -43,6 +47,8 @@ function formatTimestampShort(iso: string): string {
 }
 
 export function SettingsScreen() {
+  const { themePreference, setThemePreference } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const {
     status,
@@ -372,9 +378,7 @@ export function SettingsScreen() {
             <View style={styles.summaryCopy}>
               <Text variant="sectionTitle">{snapshot.ledger.name}</Text>
               <Text variant="caption" tone="accent">
-                {snapshot.cipherVersion
-                  ? `Encrypted SQLCipher ${snapshot.cipherVersion} · Local-only`
-                  : 'Encrypted on device · Local-only'}
+                Encrypted · On this device
               </Text>
             </View>
           </View>
@@ -423,7 +427,7 @@ export function SettingsScreen() {
           <Surface level="surface1" radius="md" padding={5} style={styles.card}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Open encrypted backup and restore"
+              accessibilityLabel="Open backups"
               onPress={() => router.push('/backup')}
               style={({ pressed }) => [styles.navRow, pressed ? styles.rowPressed : undefined]}
             >
@@ -432,11 +436,13 @@ export function SettingsScreen() {
                   <KeyRound color={colors.accent.primary} size={18} strokeWidth={2} />
                 </View>
                 <View style={styles.rowCopy}>
-                  <Text variant="bodyMedium">Encrypted backup & restore</Text>
-                  <Text variant="caption" tone="tertiary" numberOfLines={2}>
+                  <Text variant="bodyMedium" numberOfLines={1}>
+                    Backups
+                  </Text>
+                  <Text variant="caption" tone="tertiary" numberOfLines={1}>
                     {snapshot.preferences.lastBackupAt
                       ? `Last backup ${formatTimestampShort(snapshot.preferences.lastBackupAt)}`
-                      : 'AES-256-GCM passphrase-encrypted .pfosbackup archive'}
+                      : 'Create or restore a secure copy'}
                   </Text>
                 </View>
               </View>
@@ -451,6 +457,48 @@ export function SettingsScreen() {
             Ledger & display
           </Text>
           <Surface level="surface1" radius="md" padding={5} style={styles.card}>
+            <View style={styles.prefBlock}>
+              <View style={styles.prefHeaderRow}>
+                <View style={styles.rowCopy}>
+                  <Text variant="bodyMedium">Appearance</Text>
+                  <Text variant="caption" tone="tertiary">
+                    Choose light, dark, or follow your device
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.themeChoices}>
+                {(
+                  [
+                    ['light', 'Light', Sun],
+                    ['dark', 'Dark', Moon],
+                    ['system', 'System', Smartphone],
+                  ] as const
+                ).map(([mode, label, Icon]) => {
+                  const selected = themePreference === mode;
+                  return (
+                    <Pressable
+                      key={mode}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => setThemePreference(mode)}
+                      style={[styles.themeChoice, selected ? styles.themeChoiceActive : undefined]}
+                    >
+                      <Icon
+                        color={selected ? colors.accent.primary : colors.text.secondary}
+                        size={18}
+                        strokeWidth={1.8}
+                      />
+                      <Text variant="caption" tone={selected ? 'accent' : 'secondary'}>
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <Divider />
+
             {/* Ledger name */}
             <View style={styles.prefBlock}>
               <View style={styles.prefHeaderRow}>
@@ -765,256 +813,279 @@ export function SettingsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-  },
-  centerState: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: spacing[6],
-    gap: spacing[3],
-  },
-  centerSubtitle: {
-    textAlign: 'center',
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: layout.screenGutter,
-    paddingTop: spacing[2],
-    paddingBottom: spacing[3],
-  },
-  headerTitle: {
-    flex: 1,
-    textAlign: 'center',
-  },
-  headerSpacer: {
-    width: layout.minTouchTarget,
-  },
-  iconBtn: {
-    width: layout.minTouchTarget,
-    height: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconBtnPressed: {
-    backgroundColor: colors.bg.surface2,
-  },
-  scrollContent: {
-    paddingHorizontal: layout.screenGutter,
-    paddingBottom: spacing[10],
-    gap: spacing[5],
-  },
-  summaryCard: {
-    gap: spacing[4],
-  },
-  summaryTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-  },
-  shieldBox: {
-    width: 44,
-    height: 44,
-    borderRadius: radii.sm,
-    backgroundColor: colors.accent.subtle,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  summaryCopy: {
-    flex: 1,
-    gap: 2,
-  },
-  statsGrid: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-    paddingTop: spacing[1],
-  },
-  statCell: {
-    flex: 1,
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.sm,
-    paddingVertical: spacing[3],
-    alignItems: 'center',
-    gap: 2,
-  },
-  section: {
-    gap: spacing[2] + 2,
-  },
-  sectionHeading: {
-    paddingHorizontal: spacing[1],
-  },
-  card: {
-    gap: spacing[4],
-  },
-  navRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[3],
-  },
-  disabledRow: {
-    opacity: 0.45,
-  },
-  rowPressed: {
-    opacity: 0.72,
-  },
-  rowLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-    minWidth: 0,
-  },
-  rowCopy: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  accentIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: radii.sm,
-    backgroundColor: colors.accent.subtle,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  neutralIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dangerIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: radii.sm,
-    backgroundColor: colors.semantic.dangerSubtle,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  prefBlock: {
-    gap: spacing[3],
-  },
-  prefHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[3],
-  },
-  smallPill: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 2,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-  },
-  currencyTag: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 1,
-    borderRadius: radii.sm,
-    backgroundColor: colors.accent.subtle,
-  },
-  inlineEditRow: {
-    gap: spacing[2] + 2,
-  },
-  input: {
-    ...typography.body,
-    color: colors.text.primary,
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[3],
-  },
-  chipRow: {
-    gap: spacing[2],
-  },
-  chip: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2],
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-  },
-  chipActive: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.primary,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[3],
-  },
-  resetBox: {
-    gap: spacing[3],
-  },
-  resetBannerRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-  },
-  resetBannerText: {
-    flex: 1,
-  },
-  resetActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  successRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-    paddingTop: spacing[1],
-  },
-  footerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[2],
-    paddingVertical: spacing[2],
-  },
-  tabularText: {
-    fontVariant: ['tabular-nums'],
-  },
-  avatarCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-    borderWidth: 1,
-    borderColor: colors.accent.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  claimBanner: {
-    gap: spacing[2],
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-  },
-  deleteInput: {
-    backgroundColor: colors.bg.canvas,
-    color: colors.text.primary,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2],
-    fontSize: 14,
-  },
-});
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    screen: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+    },
+    centerState: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: spacing[6],
+      gap: spacing[3],
+    },
+    centerSubtitle: {
+      textAlign: 'center',
+    },
+    topBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: layout.screenGutter,
+      paddingTop: spacing[2],
+      paddingBottom: spacing[3],
+    },
+    headerTitle: {
+      flex: 1,
+      textAlign: 'center',
+    },
+    headerSpacer: {
+      width: layout.minTouchTarget,
+    },
+    iconBtn: {
+      width: layout.minTouchTarget,
+      height: layout.minTouchTarget,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    iconBtnPressed: {
+      backgroundColor: colors.bg.surface2,
+    },
+    scrollContent: {
+      paddingHorizontal: layout.screenGutter,
+      paddingBottom: spacing[10],
+      gap: spacing[5],
+    },
+    summaryCard: {
+      gap: spacing[4],
+    },
+    summaryTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[3],
+    },
+    shieldBox: {
+      width: 44,
+      height: 44,
+      borderRadius: radii.sm,
+      backgroundColor: colors.accent.subtle,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    summaryCopy: {
+      flex: 1,
+      gap: 2,
+    },
+    statsGrid: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      gap: spacing[2],
+      paddingTop: spacing[1],
+    },
+    statCell: {
+      flex: 1,
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.sm,
+      paddingVertical: spacing[3],
+      alignItems: 'center',
+      gap: 2,
+    },
+    section: {
+      gap: spacing[2] + 2,
+    },
+    sectionHeading: {
+      paddingHorizontal: spacing[1],
+    },
+    card: {
+      gap: spacing[4],
+    },
+    navRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[3],
+    },
+    disabledRow: {
+      opacity: 0.45,
+    },
+    rowPressed: {
+      opacity: 0.72,
+    },
+    rowLeft: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[3],
+      minWidth: 0,
+    },
+    rowCopy: {
+      flex: 1,
+      gap: 2,
+      minWidth: 0,
+    },
+    accentIconBox: {
+      width: 38,
+      height: 38,
+      borderRadius: radii.sm,
+      backgroundColor: colors.accent.subtle,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    neutralIconBox: {
+      width: 38,
+      height: 38,
+      borderRadius: radii.sm,
+      backgroundColor: colors.bg.surface2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    dangerIconBox: {
+      width: 38,
+      height: 38,
+      borderRadius: radii.sm,
+      backgroundColor: colors.semantic.dangerSubtle,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    prefBlock: {
+      gap: spacing[3],
+    },
+    themeChoices: {
+      flexDirection: 'row',
+      gap: spacing[2],
+    },
+    themeChoice: {
+      minHeight: layout.minTouchTarget,
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+      borderRadius: radii.sm,
+      backgroundColor: colors.bg.surface2,
+      borderWidth: 1,
+      borderColor: 'transparent',
+    },
+    themeChoiceActive: {
+      backgroundColor: colors.accent.subtle,
+      borderColor: colors.accent.primary,
+    },
+    prefHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[3],
+    },
+    smallPill: {
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[1] + 2,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+    },
+    currencyTag: {
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[1] + 1,
+      borderRadius: radii.sm,
+      backgroundColor: colors.accent.subtle,
+    },
+    inlineEditRow: {
+      gap: spacing[2] + 2,
+    },
+    input: {
+      ...typography.body,
+      color: colors.text.primary,
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      paddingHorizontal: spacing[4],
+      paddingVertical: spacing[3],
+    },
+    chipRow: {
+      gap: spacing[2],
+    },
+    chip: {
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[2],
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface2,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+    },
+    chipActive: {
+      backgroundColor: colors.accent.subtle,
+      borderColor: colors.accent.primary,
+    },
+    switchRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[3],
+    },
+    resetBox: {
+      gap: spacing[3],
+    },
+    resetBannerRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing[2],
+    },
+    resetBannerText: {
+      flex: 1,
+    },
+    resetActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing[2],
+    },
+    successRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing[2],
+      paddingTop: spacing[1],
+    },
+    footerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+      paddingVertical: spacing[2],
+    },
+    tabularText: {
+      fontVariant: ['tabular-nums'],
+    },
+    avatarCircle: {
+      width: 48,
+      height: 48,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+      borderWidth: 1,
+      borderColor: colors.accent.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    claimBanner: {
+      gap: spacing[2],
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+    },
+    deleteInput: {
+      backgroundColor: colors.bg.canvas,
+      color: colors.text.primary,
+      borderRadius: radii.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[2],
+      fontSize: 14,
+    },
+  });
+}

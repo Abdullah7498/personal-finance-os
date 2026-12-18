@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { Link } from 'expo-router';
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -6,6 +7,7 @@ import { Button, Text } from '@/ui/primitives';
 import { colors, spacing } from '@/ui/tokens';
 
 export default function NotFoundScreen() {
+  const styles = useThemedStyles(createStyles);
   return (
     <View style={styles.root}>
       <Text variant="screenTitle">Page not found</Text>
@@ -19,7 +21,9 @@ export default function NotFoundScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -28,4 +32,5 @@ const styles = StyleSheet.create({
     padding: spacing[6],
     gap: spacing[4],
   },
-});
+  });
+}

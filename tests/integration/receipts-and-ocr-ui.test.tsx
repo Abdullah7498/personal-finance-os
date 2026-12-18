@@ -605,3 +605,58 @@ describe('Offline Receipt Attachment & On-Device OCR Integration (M6 Stage 6)', 
     runtime.close();
   });
 });
+
+describe('Receipt amount review', () => {
+  function receiptDeps(lines: string[]): ReceiptWorkflowDeps {
+    return {
+      storage: new InMemoryReceiptStorage(),
+      picker: {
+        captureFromCamera: async () => ({ status: 'cancelled' }),
+        pickFromLibrary: async () => ({
+          status: 'picked',
+          image: { uri: 'file:///cache/receipt.jpg', width: 1080, height: 1920, mimeType: 'image/jpeg' },
+        }),
+      },
+      ocrEngine: {
+        engineId: 'test',
+        isSupported: true,
+        recognize: async () => ({ engine: 'test', lines, fullText: lines.join('\n') }),
+      },
+    };
+  }
+
+  test('requires an explicit choice when the total may have lost its decimal', async () => {
+    const runtime = await createSeededRuntime();
+    await render(
+      <FinanceProvider runtimeFactory={async () => runtime}
+        receiptDeps={receiptDeps(['Corner Store', 'GRAND TOTAL Rs. 43444'])}>
+        <ReceiptScanScreen />
+      </FinanceProvider>,
+    );
+    await waitFor(() => expect(screen.getByLabelText('Pick receipt from gallery')).toBeTruthy());
+    await fireEvent.press(screen.getByLabelText('Pick receipt from gallery'));
+    await waitFor(() => expect(screen.getByLabelText('Draft amount').props.value).toBe(''));
+    await fireEvent.press(screen.getByText('Use 434.44'));
+    expect(screen.getByLabelText('Draft amount').props.value).toBe('434.44');
+    runtime.close();
+  });
+
+  test('apply all never uses an unlabelled item price as the expense amount', async () => {
+    const runtime = await createSeededRuntime();
+    const before = runtime.getSnapshot().transactions.length;
+    await render(
+      <FinanceProvider runtimeFactory={async () => runtime}
+        receiptDeps={receiptDeps(['Corner Store', 'Milk Rs. 434.44'])}>
+        <AddTransactionScreen />
+      </FinanceProvider>,
+    );
+    await waitFor(() => expect(screen.getByLabelText('Choose receipt photo')).toBeTruthy());
+    await fireEvent.press(screen.getByLabelText('Choose receipt photo'));
+    await waitFor(() => expect(screen.getByLabelText('Apply suggested fields')).toBeTruthy());
+    expect(screen.queryByLabelText(/Use suggested amount/)).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Apply suggested fields'));
+    expect(screen.queryByLabelText(/Use suggested amount/)).toBeNull();
+    expect(runtime.getSnapshot().transactions.length).toBe(before);
+    runtime.close();
+  });
+});

@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   Archive,
@@ -58,6 +59,7 @@ function parseOptionalDay(raw: string, label: string): number | null {
 }
 
 export function AccountDetailScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const params = useLocalSearchParams<{ id?: string }>();
   const { snapshot, privacyHidden, updateAccount, archiveAccount, unarchiveAccount } = useFinance();
@@ -742,7 +744,9 @@ export function AccountDetailScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -829,14 +833,14 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: layout.minTouchTarget,
     borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.accent.action,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
   },
   primaryPillPressed: {
-    backgroundColor: colors.accent.pressed,
+    backgroundColor: colors.accent.actionPressed,
   },
   pillDisabled: {
     backgroundColor: colors.bg.surface1,
@@ -982,4 +986,5 @@ const styles = StyleSheet.create({
   actionPressed: {
     opacity: 0.78,
   },
-});
+  });
+}

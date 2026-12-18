@@ -7,11 +7,11 @@
  *    exact `bigint` minor units (ADR-0010).
  *  - Never auto-commits transactions; returns suggested draft candidates for user review.
  */
-import { isCurrencyCode, type CurrencyCode } from '@/core/currency';
+import { getCurrency, isCurrencyCode, type CurrencyCode } from '@/core/currency';
 import { formatMoneyParts, parseMoneyInput, serializeMinorUnits, type Money } from '@/core/money';
 import { isValidIsoLocalDate } from '@/core/time';
 
-export const RECEIPT_PARSE_VERSION = 1 as const;
+export const RECEIPT_PARSE_VERSION = 3 as const;
 
 export type OcrFieldConfidence = 'high' | 'medium' | 'low';
 
@@ -19,6 +19,7 @@ export interface OcrDocument {
   readonly engine: string;
   readonly lines: readonly string[];
   readonly fullText: string;
+  readonly totalLines?: readonly string[];
 }
 
 export interface ParsedReceiptCandidate {
@@ -83,8 +84,8 @@ const MONTH_NAME_MAP: Readonly<Record<string, number>> = {
 };
 
 const MERCHANT_SKIP_PATTERNS: readonly RegExp[] = [
-  /^(?:tax\s+invoice|sales\s+invoice|cash\s+memo|sales\s+receipt|receipt|invoice|bill|estimate|quotation|proforma)$/i,
-  /^(?:duplicate|original|customer\s+copy|merchant\s+copy|reprint|copy|welcome|thank\s+you)$/i,
+  /^(?:tax\s+invoice|sales\s+invoice|cash\s+memo|sales\s+receipt|receipt|invoice|bill|estimate|quotation|proforma)(?:[\s#:(/-]|$)/i,
+  /^(?:duplicate|original|customer\s+copy|merchant\s+copy|reprint|copy|welcome|thank\s+you)(?:[\s#:(-]|$)/i,
   /^(?:fbr|pos|ntn|strn|gst|trn|vat|tin|cnic|tel|ph|phone|mob|mobile|cell|fax|email|web|www\.)\b/i,
   /^https?:\/\//i,
   /^(?:date|time|inv|invoice|bill|receipt|order|token|table|cashier|operator|counter|terminal|branch|store)\s*[:#.-]/i,
@@ -92,16 +93,15 @@ const MERCHANT_SKIP_PATTERNS: readonly RegExp[] = [
   /^[\d\s\-/:.,#*+=_]+$/,
 ];
 
-const STRONG_TOTAL_RE =
-  /\b(?:grand\s*total|net\s*total|total\s*payable|net\s*payable|amount\s*payable|amount\s*due|balance\s*due|bill\s*total|final\s*total|total\s*amount|total\s*due|total\s*bill)\b/i;
-
+const PAYABLE_TOTAL_RE =
+  /\b(?:total\s*(?:(?:amount|amt)\.?\s*)?(?:payable|due)|(?:amount|amt)\.?\s*(?:payable|due)|nett?\s*payable|balance\s*due)\b/i;
+const FINAL_TOTAL_RE =
+  /\b(?:grand\s*total|nett?\s*total|final\s*total|bill\s*total|total\s*(?:amount|amt|rounded)|invoice\s*total|nett?\s*amount)\b/i;
 const GENERIC_TOTAL_RE = /\btotal\b/i;
-
 const EXCLUDED_TOTAL_LINE_RE =
-  /\b(?:sub\s*-?\s*total|subtotal|total\s*(?:items?|qty|quantity|pieces?|pcs|units?|weight|tax|gst|vat|discount|disc|saved|savings?|points?|weight|change)|item\s*count)\b/i;
-
-const SECONDARY_TOTAL_RE =
-  /\b(?:net\s*amount|payable|paid|cash\s*paid|card\s*paid|visa|mastercard|debit|credit\s*card|charged|tendered|sub\s*-?\s*total|subtotal)\b/i;
+  /\b(?:sub\s*-?\s*total|total\s*(?:items?|qty|quantity|pieces?|pcs|units?|weight|tax|gst|vat|discount|disc|saved|savings?|points?|change|before|excl(?:\.|ude|uded|uding|usive)?|cash|paid)|item\s*count)\b/i;
+const PAYMENT_LINE_RE =
+  /\b(?:cash|change|tendered|payment|paid|visa|mastercard|debit|credit\s*card|charged|subtotal)\b/i;
 
 const TAX_LINE_RE = /\b(?:gst|sales\s*tax|vat|tax|fbr\s*fee|service\s*tax)\b/i;
 
@@ -154,6 +154,7 @@ interface ExtractedAmountToken {
   readonly rawToken: string;
   readonly hasDecimal: boolean;
   readonly hasCurrencyMarker: boolean;
+  readonly ambiguousInteger: boolean;
 }
 
 /**
@@ -161,10 +162,17 @@ interface ExtractedAmountToken {
  * Never uses floating-point math.
  */
 function extractMoneyTokensFromLine(line: string, currency: CurrencyCode): ExtractedAmountToken[] {
+  // OCR may insert spaces around decimal or grouping separators, or format European dot-thousands.
+  line = line
+    .replace(/(\d)\s*\.\s*(\d{2})(?!\d)/g, '$1.$2')
+    .replace(/(\d)\s*,\s*(\d{3})\b/g, '$1,$2')
+    .replace(/\b(\d{1,3}(?:\.\d{3})+),(\d{2})\b/g, (_m, intPart: string, frac: string) =>
+      `${intPart.replace(/\./g, '')}.${frac}`,
+    );
   const tokens: ExtractedAmountToken[] = [];
   // Match optional currency prefix + numeric value (with optional commas & 1-2 decimal places) + optional "/-"
   const tokenRe =
-    /(?:(PKR|Rs\.?|USD|EUR|GBP|AED|SAR|US\$|[$€£₹])\s*)?(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d{1,9}(?:[.,]\d{1,2})?)(?:\s*\/-)?/gi;
+    /(?:(PKR|Rs\.?|USD|EUR|GBP|AED|SAR|US\$|[$€£₹])\s*:?\s*)?(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d{1,9}(?:[.,]\d{1,2})?)(?:\s*\/-)?/gi;
 
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(line)) !== null) {
@@ -176,10 +184,11 @@ function extractMoneyTokensFromLine(line: string, currency: CurrencyCode): Extra
     // Ignore tokens embedded inside dates, times, phone numbers, or alphanumeric IDs
     const charBefore = startIdx > 0 ? (line[startIdx - 1] ?? '') : '';
     const charAfter = endIdx < line.length ? (line[endIdx] ?? '') : '';
+    const isColonTimePart = charBefore === ':' && prefix.length === 0 && /^\d{1,2}$/.test(rawNum);
     if (
       charBefore === '/' ||
       charBefore === '-' ||
-      charBefore === ':' ||
+      isColonTimePart ||
       /[A-Za-z0-9]/.test(charBefore)
     ) {
       continue;
@@ -211,7 +220,12 @@ function extractMoneyTokensFromLine(line: string, currency: CurrencyCode): Extra
     }
 
     // Reject 4-digit year values (1990..2099) when bare without currency marker or decimal
-    if (!hasDecimal && !hasCurrencyMarker && /^(?:199\d|20\d\d)$/.test(normalized)) {
+    if (
+      !hasDecimal &&
+      !hasCurrencyMarker &&
+      /^(?:199\d|20\d\d)$/.test(normalized) &&
+      line !== normalized
+    ) {
       continue;
     }
 
@@ -223,6 +237,7 @@ function extractMoneyTokensFromLine(line: string, currency: CurrencyCode): Extra
           rawToken: match[0].trim(),
           hasDecimal,
           hasCurrencyMarker,
+          ambiguousInteger: /^\d{4,9}$/.test(normalized),
         });
       }
     } catch {
@@ -245,92 +260,95 @@ function extractTotalCandidate(
   currency: CurrencyCode,
 ): { readonly money: Money; readonly confidence: OcrFieldConfidence } | null {
   const candidates: ScoredTotalCandidate[] = [];
+  // A label on its own may be followed by an amount, but never borrow a price
+  // from a product, tax, cash or change line.
+  const currencyMarker =
+    /[({]\s*(?:PKR|Rs\.?|USD|EUR|GBP|AED|SAR|RM|MYR|[$€£₹])\s*[)}]|\b(?:RM|MYR)\b/gi;
+  const amountOnly =
+    /^\s*(?:(?:PKR|Rs\.?|USD|EUR|GBP|AED|SAR|US\$|[$€£₹])\s*:?\s*)?\d[\d., ]*(?:\s*\/-)?\s*(?:PKR|Rs\.?|USD|EUR|GBP|AED|SAR|[$€£₹])?\s*(?:only|\*)?\s*$/i;
 
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? '';
-    const lineTokens = extractMoneyTokensFromLine(line, currency);
-    const isExcluded = EXCLUDED_TOTAL_LINE_RE.test(line);
-
-    if (!isExcluded && STRONG_TOTAL_RE.test(line)) {
-      const targetTokens =
-        lineTokens.length > 0
-          ? lineTokens
-          : i + 1 < lines.length
-            ? extractMoneyTokensFromLine(lines[i + 1] ?? '', currency)
-            : [];
-      const chosen = targetTokens[targetTokens.length - 1];
-      if (chosen) {
-        candidates.push({
-          money: chosen.money,
-          rank: 100,
-          confidence: 'high',
-          lineIndex: i,
-        });
-        continue;
-      }
-    }
-
-    if (!isExcluded && GENERIC_TOTAL_RE.test(line)) {
-      const targetTokens =
-        lineTokens.length > 0
-          ? lineTokens
-          : i + 1 < lines.length
-            ? extractMoneyTokensFromLine(lines[i + 1] ?? '', currency)
-            : [];
-      const chosen = targetTokens[targetTokens.length - 1];
-      if (chosen) {
-        candidates.push({
-          money: chosen.money,
-          rank: 90,
-          confidence: 'high',
-          lineIndex: i,
-        });
-        continue;
-      }
-    }
-
-    if (SECONDARY_TOTAL_RE.test(line) && lineTokens.length > 0) {
-      const chosen = lineTokens[lineTokens.length - 1]!;
-      candidates.push({
-        money: chosen.money,
-        rank: 60,
-        confidence: 'medium',
-        lineIndex: i,
-      });
+    const line = (lines[i] ?? '')
+      .replace(/\bsub\s*-?\s*(?:t0tal|fotal|totai|t0tai|tota1|t0ta1)\b/gi, 'subtotal')
+      .replace(/\b(?:t0tal|fotal|totai|t0tai|tota1|t0ta1)\b/gi, 'total');
+    if (EXCLUDED_TOTAL_LINE_RE.test(line)) continue;
+    const payable = line.match(PAYABLE_TOTAL_RE);
+    const final = line.match(FINAL_TOTAL_RE);
+    const generic = line.match(GENERIC_TOTAL_RE);
+    const label = payable ?? final ?? generic;
+    if (!label || label.index === undefined) continue;
+    // Only accept labels at the start of a line, after decorative characters.
+    if (!/^[\s*#=:-]*(?:(?:takeout|takeaway|dine[ -]in)\s+)?$/i.test(line.slice(0, label.index)))
       continue;
-    }
 
-    // Fallback: standalone monetary values (preferring lower half of receipt & currency/decimal markers)
-    if (lineTokens.length > 0 && !TAX_LINE_RE.test(line)) {
-      const inLowerHalf = lines.length <= 3 || i * 3 >= lines.length;
-      for (const tok of lineTokens) {
-        if (inLowerHalf && (tok.hasDecimal || tok.hasCurrencyMarker)) {
-          candidates.push({
-            money: tok.money,
-            rank: 30,
-            confidence: 'low',
-            lineIndex: i,
-          });
-        }
+    const suffix = line
+      .slice(label.index + label[0].length)
+      .replace(currencyMarker, ' ')
+      .replace(/^[\s:=]+/, '')
+      .replace(
+        /^\s*(?:sales\s+)?\(?\s*incl?(?:\.|udes?|uding|usive)?\s*(?:of\s+)?(?:gst|vat|tax)\b(?:\s*@\s*\d+(?:\.\d+)?\s*%)?\s*\)?/i,
+        '',
+      );
+    let next = lines[i + 1] ?? '';
+    if (/^[\s\-=_*.:]+$/.test(next) && lines[i + 2]) {
+      next = lines[i + 2] ?? '';
+    }
+    const cleanedSuffix = suffix
+      .replace(/^[\s:=]+/, '')
+      .replace(/^-\s+/, '')
+      .replace(/\s+(?:only|\*)\s*$/i, '')
+      .trim();
+    const amountText =
+      cleanedSuffix || next.replace(currencyMarker, ' ').replace(/\s+(?:only|\*)\s*$/i, '').trim();
+    if (!amountOnly.test(amountText)) continue;
+    const amounts = extractMoneyTokensFromLine(amountText, currency);
+    if (amounts.length === 0) continue;
+    if (amounts.length > 1) continue;
+
+    // A bare integer may have lost its decimal separator during OCR.
+    const chosen = amounts[amounts.length - 1]!;
+    const needsReview = chosen.ambiguousInteger;
+    candidates.push({
+      money: chosen.money,
+      rank: /^total\s*rounded$/i.test(label[0])
+        ? 125
+        : payable
+          ? /^balance\s*due$/i.test(label[0])
+            ? 90
+            : 110
+          : final
+            ? 120
+            : 100,
+      confidence: needsReview ? 'medium' : 'high',
+      lineIndex: i,
+    });
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.rank - a.rank || b.lineIndex - a.lineIndex);
+    const best = candidates[0]!;
+    const conflicting = candidates.some(
+      (c) => c.rank === best.rank && c.money.amountMinor !== best.money.amountMinor,
+    );
+    if (conflicting) return null;
+    return { money: best.money, confidence: best.confidence };
+  }
+
+  // Keep a low-confidence candidate for diagnostics. The UI must never
+  // prefill an expense from an unlabelled item price.
+  const fallback: ScoredTotalCandidate[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    if (TAX_LINE_RE.test(line) || PAYMENT_LINE_RE.test(line) || EXCLUDED_TOTAL_LINE_RE.test(line))
+      continue;
+    for (const token of extractMoneyTokensFromLine(line, currency)) {
+      if (token.hasDecimal || token.hasCurrencyMarker) {
+        fallback.push({ money: token.money, rank: 30, confidence: 'low', lineIndex: i });
       }
     }
   }
-
-  if (candidates.length === 0) {
-    return null;
-  }
-
-  // Pick highest rank; tie-break by later line (totals appear at bottom) then larger amount.
-  candidates.sort((a, b) => {
-    if (b.rank !== a.rank) return b.rank - a.rank;
-    if (a.rank >= 90 && b.lineIndex !== a.lineIndex) return b.lineIndex - a.lineIndex;
-    if (b.money.amountMinor > a.money.amountMinor) return 1;
-    if (b.money.amountMinor < a.money.amountMinor) return -1;
-    return b.lineIndex - a.lineIndex;
-  });
-
-  const best = candidates[0]!;
-  return { money: best.money, confidence: best.confidence };
+  fallback.sort((a, b) => b.lineIndex - a.lineIndex);
+  return fallback[0] ? { money: fallback[0].money, confidence: 'low' } : null;
 }
 
 function extractTaxMinor(lines: readonly string[], currency: CurrencyCode): bigint | null {
@@ -480,7 +498,11 @@ function extractMerchantCandidate(
       continue;
     }
 
-    if (STRONG_TOTAL_RE.test(cleaned) || GENERIC_TOTAL_RE.test(cleaned)) {
+    if (
+      PAYABLE_TOTAL_RE.test(cleaned) ||
+      FINAL_TOTAL_RE.test(cleaned) ||
+      GENERIC_TOTAL_RE.test(cleaned)
+    ) {
       continue;
     }
 
@@ -501,6 +523,12 @@ function extractInvoiceNo(lines: readonly string[]): string | null {
     }
   }
   return null;
+}
+
+/** Offer a review option when OCR may have dropped a decimal point entirely. */
+export function suggestReceiptDecimal(input: string | null, currency: CurrencyCode): string | null {
+  if (!input || getCurrency(currency).minorUnit !== 2 || !/^\d{4,9}$/.test(input)) return null;
+  return input.slice(0, -2) + '.' + input.slice(-2);
 }
 
 /**
@@ -550,7 +578,10 @@ export function parseReceiptDocument(
   const effectiveCurrency = detectedCurrency ?? defaultCurrency;
 
   const merchantResult = extractMerchantCandidate(lines);
-  const totalResult = extractTotalCandidate(lines, effectiveCurrency);
+  const totalResult = extractTotalCandidate(
+    doc.totalLines?.length ? doc.totalLines : lines,
+    effectiveCurrency,
+  );
   const dateResult = extractDateCandidate(lines, effectiveCurrency);
   const taxMinor = extractTaxMinor(lines, effectiveCurrency);
   const invoiceNo = extractInvoiceNo(lines);

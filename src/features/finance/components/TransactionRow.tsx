@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { Layers, Paperclip } from 'lucide-react-native';
 import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -27,6 +28,7 @@ export function TransactionRow({
   showDivider = false,
   onPress,
 }: TransactionRowProps) {
+  const styles = useThemedStyles(createStyles);
   const vm = formatTransactionPresentation(stored, accountsById, categoriesById);
   const IconComponent = vm.icon;
 
@@ -113,7 +115,9 @@ export function TransactionRow({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   row: {
     minHeight: layout.minTouchTarget + 10,
     paddingHorizontal: spacing[4],
@@ -171,4 +175,5 @@ const styles = StyleSheet.create({
     color: colors.text.tertiary,
     textDecorationLine: 'line-through',
   },
-});
+  });
+}

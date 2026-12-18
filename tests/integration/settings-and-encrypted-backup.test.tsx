@@ -411,11 +411,11 @@ describe('M6 Stage 5 — Settings, Preferences, Custom Categories & Encrypted Ba
       );
 
       await waitFor(() => {
-        expect(settingsScreen.getByText('Encrypted backup & restore')).toBeTruthy();
-        expect(settingsScreen.getByText('Hide balances by default')).toBeTruthy();
+        expect(settingsScreen.getByText('Backups')).toBeTruthy();
+        expect(settingsScreen.getByLabelText('Hide balances by default')).toBeTruthy();
       });
 
-      await fireEvent.press(settingsScreen.getByLabelText('Open encrypted backup and restore'));
+      await fireEvent.press(settingsScreen.getByLabelText('Open backups'));
       expect(mockPush).toHaveBeenCalledWith('/backup');
     } finally {
       cleanup();

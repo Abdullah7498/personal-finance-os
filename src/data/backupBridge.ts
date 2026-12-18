@@ -11,14 +11,14 @@
  *  - Never exports raw SQLite files, passphrases, or encryption keys.
  */
 import { isCurrencyCode, type CurrencyCode, type FxRateSource } from '@/core/currency';
-import type { Uuid } from '@/core/ids';
+import { assertUuid, type Uuid } from '@/core/ids';
 import { MAX_AMOUNT_MINOR, serializeMinorUnits } from '@/core/money';
 import { isValidIsoLocalDate } from '@/core/time';
 import type { TransactionSource, TransactionStatus, TransactionType } from '@/domain/transactions';
 import { minorUnitsToSqliteInt, sqliteIntToMinorUnits } from '@/data/db/driver';
 import type { LocalFinanceRuntime } from '@/data/localRuntime';
 
-export const LOCAL_BACKUP_SCHEMA_VERSION = 5 as const;
+export const LOCAL_BACKUP_SCHEMA_VERSION = 6 as const;
 const APP_VERSION = '0.1.0';
 const CANONICAL_INT_RE = /^(?:0|-?[1-9]\d*)$/;
 
@@ -784,6 +784,10 @@ export function exportRuntimeToBackupSnapshot(runtime: LocalFinanceRuntime): Sql
     transactions,
     extensions: {
       pfosM6,
+      pfosReservations: runtime.getSnapshot().reservations.map((r) => ({
+        ...r,
+        amountMinor: serializeMinorUnits(r.amountMinor),
+      })),
     },
   };
 
@@ -808,6 +812,22 @@ export function restoreRuntimeFromBackupSnapshot(
   snapshot: SqliteBackupSnapshot,
 ): BackupRestoreCounts {
   const ext = parsePfosM6Extension(snapshot.extensions);
+  const rawReservations = snapshot.extensions?.pfosReservations ?? [];
+  if (!Array.isArray(rawReservations)) {
+    throw new SnapshotBridgeValidationError('Invalid reservations backup.');
+  }
+  const reservations = rawReservations.map((r: unknown) => {
+    if (!isPlainObject(r) || typeof r.id !== 'string' || typeof r.accountId !== 'string' ||
+        typeof r.name !== 'string' || !r.name.trim() || r.name.length > 60 ||
+        (r.remindOn !== null && (typeof r.remindOn !== 'string' || !isValidIsoLocalDate(r.remindOn))) ||
+        !snapshot.accounts.some((a) => a.id === r.accountId)) {
+      throw new SnapshotBridgeValidationError('Invalid reservation in backup.');
+    }
+    const amount = parseIntMinor(r.amountMinor, 'reservations.amountMinor');
+    if (amount <= 0n) throw new SnapshotBridgeValidationError('Invalid reservation amount.');
+    return { id: assertUuid(r.id), accountId: assertUuid(r.accountId), name: r.name,
+      amount, remindOn: r.remindOn as string | null };
+  });
 
   const accountMetaById = new Map<string, ExtendedAccountMeta>();
   for (const m of ext?.accountMeta ?? []) {
@@ -835,6 +855,7 @@ export function restoreRuntimeFromBackupSnapshot(
     driver.run('DELETE FROM transaction_lines;');
     driver.run('DELETE FROM transactions;');
     driver.run('DELETE FROM account_balance_cache;');
+    driver.run('DELETE FROM reservations;');
     driver.run('DELETE FROM accounts;');
     driver.run('DELETE FROM merchants;');
     driver.run('DELETE FROM tags;');
@@ -1166,6 +1187,11 @@ export function restoreRuntimeFromBackupSnapshot(
         'privacy.hide_amounts_default',
         ext.preferences.privacyHideAmountsDefault ? '1' : '0',
       ]);
+    }
+
+    for (const r of reservations) {
+      driver.run('INSERT INTO reservations (id, ledger_id, account_id, name, amount_minor, remind_on, created_at) VALUES (?, ?, ?, ?, ?, ?, ?);',
+        [r.id, snapshot.ledger.id, r.accountId, r.name, minorUnitsToSqliteInt(r.amount), r.remindOn, now]);
     }
 
     // 7. Strict foreign key integrity check before committing restore transaction

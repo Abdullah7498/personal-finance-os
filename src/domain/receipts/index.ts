@@ -6,6 +6,7 @@ export {
   RECEIPT_PARSE_VERSION,
   serializeParsedReceipt,
   suggestReceiptCategory,
+  suggestReceiptDecimal,
   type CategorySuggestionCandidate,
   type OcrDocument,
   type OcrFieldConfidence,

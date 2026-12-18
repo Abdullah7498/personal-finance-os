@@ -12,7 +12,7 @@ import {
 } from './receiptSync';
 
 export const SYNC_PROTOCOL_VERSION = 1;
-export const SYNC_SCHEMA_VERSION = 5;
+export const SYNC_SCHEMA_VERSION = 6;
 export const MAX_PUSH_BATCH_SIZE = 100;
 
 export interface RemoteLedgerMembership {
@@ -357,6 +357,7 @@ function updateLocalEntityVersion(
     savings_goal: 'savings_goals',
     goal_contribution: 'goal_contributions',
     receipt: 'receipts',
+    reservation: 'reservations',
   };
   const table = tableMap[entity];
   if (!table) {
@@ -563,6 +564,17 @@ function applySinglePulledChange(
           newCatId,
           collidedOldCatId,
         ]);
+        driver.run('UPDATE merchants SET default_category_id = ? WHERE default_category_id = ?;', [
+          newCatId,
+          collidedOldCatId,
+        ]);
+        driver.run(
+          `DELETE FROM sync_outbox WHERE entity = 'category' AND entity_id = ?
+          AND status <> 'in_flight' AND EXISTS (
+            SELECT 1 FROM categories WHERE id = ? AND version = 0 AND is_unmodified_seed = 1
+          );`,
+          [collidedOldCatId, collidedOldCatId],
+        );
         driver.run('DELETE FROM categories WHERE id = ?;', [collidedOldCatId]);
 
         const outboxRows = driver.getAll<{ seq: number; data: string }>(
@@ -573,9 +585,11 @@ function applySinglePulledChange(
           let changed = false;
           try {
             const parsed = JSON.parse(ob.data) as Record<string, unknown>;
-            if (parsed.category_id === collidedOldCatId) {
-              parsed.category_id = newCatId;
-              changed = true;
+            for (const key of ['category_id', 'default_category_id', 'parent_id']) {
+              if (parsed[key] === collidedOldCatId) {
+                parsed[key] = newCatId;
+                changed = true;
+              }
             }
             if (Array.isArray(parsed.lines)) {
               for (const line of parsed.lines as Record<string, unknown>[]) {
@@ -738,6 +752,29 @@ function applySinglePulledChange(
           version,
           createdAt,
           updatedAt,
+        ],
+      );
+      break;
+    }
+    case 'reservation': {
+      driver.run(
+        `INSERT INTO reservations (id, ledger_id, account_id, name, amount_minor, remind_on, created_at, updated_at, deleted_at, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET account_id = excluded.account_id, name = excluded.name,
+           amount_minor = excluded.amount_minor, remind_on = excluded.remind_on,
+           updated_at = excluded.updated_at, deleted_at = excluded.deleted_at, version = excluded.version
+         WHERE reservations.ledger_id = excluded.ledger_id;`,
+        [
+          String(row.id),
+          String(row.ledger_id),
+          String(row.account_id),
+          String(row.name),
+          String(row.amount_minor),
+          (row.remind_on as string | null) ?? null,
+          createdAt,
+          updatedAt,
+          deletedAt,
+          version,
         ],
       );
       break;
@@ -923,6 +960,7 @@ export async function pullRemoteChanges(params: {
     }
   }
 
+  params.runtime.categoryRepo.mergeLocalSeedDuplicates(params.ledgerId as Uuid);
   return pulledCount;
 }
 
@@ -971,6 +1009,17 @@ function rekeyLocalLedgerId(
           existingNew.id,
           oldCat.id,
         ]);
+        driver.run('UPDATE merchants SET default_category_id = ? WHERE default_category_id = ?;', [
+          existingNew.id,
+          oldCat.id,
+        ]);
+        driver.run(
+          `DELETE FROM sync_outbox WHERE entity = 'category' AND entity_id = ?
+          AND status <> 'in_flight' AND EXISTS (
+            SELECT 1 FROM categories WHERE id = ? AND version = 0 AND is_unmodified_seed = 1
+          );`,
+          [oldCat.id, oldCat.id],
+        );
         driver.run('DELETE FROM categories WHERE id = ?;', [oldCat.id]);
       }
     }
@@ -991,6 +1040,7 @@ function rekeyLocalLedgerId(
       'budget_items',
       'budget_period_overrides',
       'savings_goals',
+      'reservations',
       'goal_contributions',
       'receipts',
     ];
@@ -1070,6 +1120,8 @@ export async function runBidirectionalSync(params: {
       name: localLedger.name,
       reportingCurrency: localLedger.reportingCurrency,
     });
+    // Only create a default wallet after establishing that this is a new cloud ledger.
+    params.runtime.ensureDefaultCashAccount();
   } else if (!matchingCloudLedger && memberships[0]) {
     const cloud = memberships[0];
     rekeyLocalLedgerId(params.runtime, localLedger.id, cloud.ledger_id);
@@ -1092,6 +1144,8 @@ export async function runBidirectionalSync(params: {
       nowMs,
     });
   }
+
+  params.runtime.queueUnsyncedReservations();
 
   const push1 = await pushPendingOutbox({
     supabase: params.supabase,

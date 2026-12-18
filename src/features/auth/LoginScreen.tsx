@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Cloud, Lock, Mail, ShieldCheck, User as UserIcon } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
@@ -10,6 +11,7 @@ import { Button, KeyboardAwareScrollView, Surface, Text } from '@/ui/primitives'
 import { colors, radii, spacing } from '@/ui/tokens';
 
 export function LoginScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { signInWithEmail, signUpWithEmail, signInWithGoogle } = useFinance();
@@ -117,7 +119,7 @@ export function LoginScreen() {
             </Text>
           </View>
           <Text variant="screenTitle" style={styles.heading}>
-            {mode === 'signin' ? 'Sign in to Personal Finance OS' : 'Create your cloud account'}
+            {mode === 'signin' ? 'Sign in to Vaultline' : 'Create your cloud account'}
           </Text>
           <Text variant="body" tone="secondary">
             Your local SQLCipher vault stays encrypted on-device and syncs seamlessly across devices
@@ -262,7 +264,9 @@ export function LoginScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -317,7 +321,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modeTabActive: {
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.accent.action,
   },
   noticeCard: {
     flexDirection: 'row',
@@ -363,4 +367,5 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingHorizontal: spacing[4],
   },
-});
+  });
+}

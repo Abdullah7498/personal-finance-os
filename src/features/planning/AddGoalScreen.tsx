@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useRouter } from 'expo-router';
 import { X } from 'lucide-react-native';
 import React, { useState } from 'react';
@@ -24,6 +25,7 @@ const GOAL_COLORS: readonly { readonly token: string; readonly label: string }[]
 const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 export function AddGoalScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const { snapshot, createSavingsGoal } = useFinance();
 
@@ -274,7 +276,9 @@ export function AddGoalScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -364,4 +368,5 @@ const styles = StyleSheet.create({
     height: 10,
     borderRadius: radii.pill,
   },
-});
+  });
+}

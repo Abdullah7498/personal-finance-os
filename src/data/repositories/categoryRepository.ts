@@ -225,6 +225,89 @@ export class CategoryRepository {
     return map;
   }
 
+  // Merge only untouched local defaults into their matching seeded category.
+  mergeLocalSeedDuplicates(ledgerId: Uuid): void {
+    this.ctx.driver.withImmediateTransaction(() => {
+      const pairs = this.ctx.driver.getAll<{ old_id: string; new_id: string }>(
+        `SELECT a.id AS old_id, min(b.id) AS new_id FROM categories a JOIN categories b
+           ON b.ledger_id = a.ledger_id AND b.kind = a.kind
+           AND lower(trim(b.name)) = lower(trim(a.name)) AND b.parent_id IS a.parent_id
+         WHERE a.ledger_id = ? AND a.id <> b.id AND a.version = 0
+           AND a.is_system = 1 AND a.is_unmodified_seed = 1 AND a.slug IS NULL
+           AND a.deleted_at IS NULL AND a.archived_at IS NULL
+           AND b.is_system = 1 AND b.slug IS NOT NULL
+           AND b.deleted_at IS NULL AND b.archived_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o.entity = 'category' AND o.entity_id = a.id AND o.status = 'in_flight')
+         GROUP BY a.id HAVING count(*) = 1`,
+        [ledgerId],
+      );
+      const driver = this.ctx.driver;
+      for (const { old_id: oldId, new_id: newId } of pairs) {
+        // Do not collapse two separate allocations in the same budget.
+        const budgetConflict = driver.getFirst(
+          `SELECT 1 FROM budget_items a JOIN budget_items b ON a.budget_id = b.budget_id
+           WHERE a.category_id = ? AND b.category_id = ? LIMIT 1;`,
+          [oldId, newId],
+        );
+        if (budgetConflict) continue;
+        driver.run('UPDATE transaction_lines SET category_id = ? WHERE category_id = ?;', [
+          newId,
+          oldId,
+        ]);
+        driver.run('UPDATE budget_items SET category_id = ? WHERE category_id = ?;', [
+          newId,
+          oldId,
+        ]);
+        driver.run('UPDATE merchants SET default_category_id = ? WHERE default_category_id = ?;', [
+          newId,
+          oldId,
+        ]);
+        driver.run('UPDATE categories SET parent_id = ? WHERE parent_id = ?;', [newId, oldId]);
+        const outbox = driver.getAll<{
+          seq: number;
+          entity: string;
+          entity_id: string;
+          data: string;
+        }>(
+          "SELECT seq, entity, entity_id, data FROM sync_outbox WHERE scope_id = ? AND status <> 'in_flight';",
+          [ledgerId],
+        );
+        for (const entry of outbox) {
+          if (entry.entity === 'category' && entry.entity_id === oldId) {
+            driver.run('DELETE FROM sync_outbox WHERE seq = ?;', [entry.seq]);
+            continue;
+          }
+          try {
+            const data = JSON.parse(entry.data) as Record<string, unknown>;
+            let changed = false;
+            for (const key of ['category_id', 'default_category_id', 'parent_id']) {
+              if (data[key] === oldId) {
+                data[key] = newId;
+                changed = true;
+              }
+            }
+            if (Array.isArray(data.lines)) {
+              for (const line of data.lines as Record<string, unknown>[]) {
+                if (line.category_id === oldId) {
+                  line.category_id = newId;
+                  changed = true;
+                }
+              }
+            }
+            if (changed)
+              driver.run('UPDATE sync_outbox SET data = ? WHERE seq = ?;', [
+                JSON.stringify(data),
+                entry.seq,
+              ]);
+          } catch {
+            // Leave malformed outbox entries for the existing sync error handling.
+          }
+        }
+        driver.run('DELETE FROM categories WHERE id = ?;', [oldId]);
+      }
+    });
+  }
+
   seedDefaults(ledgerId: Uuid): CategoryRecord[] {
     return this.ctx.driver.withImmediateTransaction(() => {
       const seeded: CategoryRecord[] = [];
@@ -232,8 +315,10 @@ export class CategoryRepository {
         const seed = DEFAULT_CATEGORY_SEEDS[i]!;
         const id = deterministicCategoryId(ledgerId, seed.slug);
         const existingRow = this.ctx.driver.getFirst<RawCategoryRow>(
-          'SELECT * FROM categories WHERE ledger_id = ? AND (id = ? OR slug = ?);',
-          [ledgerId, id, seed.slug],
+          `SELECT * FROM categories WHERE ledger_id = ? AND
+           (id = ? OR slug = ? OR (is_system = 1 AND kind = ? AND parent_id IS NULL
+             AND lower(trim(name)) = lower(trim(?)) AND deleted_at IS NULL));`,
+          [ledgerId, id, seed.slug, seed.kind, seed.name],
         );
         if (existingRow) {
           if (existingRow.deleted_at === null) {
@@ -295,6 +380,12 @@ export class CategoryRepository {
     }
 
     return this.ctx.driver.withImmediateTransaction(() => {
+      const duplicate = this.ctx.driver.getFirst(
+        `SELECT 1 FROM categories WHERE ledger_id = ? AND kind = ? AND parent_id IS ?
+         AND lower(trim(name)) = lower(trim(?)) AND deleted_at IS NULL AND archived_at IS NULL LIMIT 1;`,
+        [input.ledgerId, input.kind, input.parentId ?? null, name],
+      );
+      if (duplicate) throw new Error('A category with this name already exists.');
       if (input.parentId) {
         const parent = this.getById(input.ledgerId, input.parentId);
         if (!parent) {
@@ -389,6 +480,18 @@ export class CategoryRepository {
       const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
       if (nextName.length < 1 || nextName.length > 40) {
         throw new RangeError('Category name must be 1–40 characters.');
+      }
+
+      const nextArchivedAt =
+        patch.archivedAt === undefined ? existing.archivedAt : patch.archivedAt;
+      if (nextArchivedAt === null) {
+        const duplicate = this.ctx.driver.getFirst(
+          `SELECT 1 FROM categories WHERE ledger_id = ? AND kind = ? AND parent_id IS ?
+           AND lower(trim(name)) = lower(trim(?)) AND id <> ?
+           AND deleted_at IS NULL AND archived_at IS NULL LIMIT 1;`,
+          [ledgerId, existing.kind, existing.parentId, nextName, categoryId],
+        );
+        if (duplicate) throw new Error('A category with this name already exists.');
       }
 
       const changedFields: string[] = [];

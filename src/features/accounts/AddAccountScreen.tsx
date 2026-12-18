@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { X } from 'lucide-react-native';
@@ -40,6 +41,7 @@ function parseOptionalDay(raw: string, label: string): number | null {
 }
 
 export function AddAccountScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const { snapshot, createAccount } = useFinance();
 
@@ -365,7 +367,9 @@ export function AddAccountScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -445,4 +449,5 @@ const styles = StyleSheet.create({
   submitWrap: {
     marginTop: spacing[2],
   },
-});
+  });
+}

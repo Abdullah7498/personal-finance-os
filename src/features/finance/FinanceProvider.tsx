@@ -198,6 +198,8 @@ export interface FinanceContextValue {
   readonly deleteSavingsGoal: (goalId: Uuid) => void;
   readonly addGoalContribution: (params: AddGoalContributionParams) => GoalContributionRecord;
   readonly deleteGoalContribution: (contributionId: Uuid) => void;
+  readonly createReservation: (input: Parameters<LocalFinanceRuntime['createReservation']>[0]) => void;
+  readonly releaseReservation: (id: Uuid) => void;
   readonly updateLedgerPreferences: (patch: {
     readonly name?: string;
     readonly reportingCurrency?: CurrencyCode;
@@ -250,6 +252,7 @@ export interface FinanceContextValue {
     readonly ok: boolean;
     readonly errorMessage?: string;
   }>;
+  readonly completeAuthCallback: (url: string) => Promise<AuthActionResult>;
   readonly signOut: () => Promise<void>;
   readonly syncNow: () => Promise<void>;
   readonly claimLocalOfflineLedger: () => Promise<void>;
@@ -495,21 +498,6 @@ export function FinanceProvider({
       void handleAppState(nextState);
     });
 
-    const linkSub = Linking.addEventListener('url', ({ url }) => {
-      if (url.startsWith('pfos://auth/callback')) {
-        void completeOAuthCallback(url).then((res) => {
-          if (res.ok && res.user) {
-            const nextId = extractAuthIdentity(res.user);
-            if (nextId) {
-              authIdentityRef.current = nextId;
-              setAuthIdentity(nextId);
-              setBootAttempt((n) => n + 1);
-            }
-          }
-        });
-      }
-    });
-
     const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_IN' && session?.user) {
         const nextId = extractAuthIdentity(session.user);
@@ -524,7 +512,6 @@ export function FinanceProvider({
 
     return () => {
       appSub.remove();
-      linkSub.remove();
       authSub.subscription.unsubscribe();
       void supabase.auth.stopAutoRefresh();
     };
@@ -683,8 +670,7 @@ export function FinanceProvider({
   const deleteTransaction = useCallback(
     (transactionId: Uuid): StoredTransaction => {
       const rt = requireRuntime();
-      const urisToClean = rt.detachReceiptsForTransaction(transactionId);
-      const deleted = rt.deleteTransaction(transactionId);
+      const { transaction: deleted, uris: urisToClean } = rt.deleteTransactionAndReceipts(transactionId);
       if (urisToClean.length > 0) {
         void cleanupReceiptFiles(urisToClean, receiptDeps);
       }
@@ -809,6 +795,18 @@ export function FinanceProvider({
     },
     [requireRuntime],
   );
+
+  const createReservation = useCallback((input: Parameters<LocalFinanceRuntime['createReservation']>[0]) => {
+    const rt = requireRuntime();
+    rt.createReservation(input);
+    setSnapshot(rt.getSnapshot());
+  }, [requireRuntime]);
+
+  const releaseReservation = useCallback((id: Uuid) => {
+    const rt = requireRuntime();
+    rt.releaseReservation(id);
+    setSnapshot(rt.getSnapshot());
+  }, [requireRuntime]);
 
   const updateSavingsGoal = useCallback(
     (goalId: Uuid, patch: UpdateSavingsGoalPatch): SavingsGoalRecord => {
@@ -992,6 +990,19 @@ export function FinanceProvider({
     [],
   );
 
+  const completeAuthCallbackAction = useCallback(async (url: string): Promise<AuthActionResult> => {
+    const res = await completeOAuthCallback(url);
+    if (res.ok && res.user) {
+      const nextId = extractAuthIdentity(res.user);
+      if (nextId) {
+        authIdentityRef.current = nextId;
+        setAuthIdentity(nextId);
+        setBootAttempt((n) => n + 1);
+      }
+    }
+    return res;
+  }, []);
+
   const signUpWithEmailAction = useCallback(
     async (email: string, password: string, displayName?: string): Promise<AuthActionResult> => {
       const res = await signUpWithEmail(email, password, displayName);
@@ -1119,6 +1130,8 @@ export function FinanceProvider({
       deleteSavingsGoal,
       addGoalContribution,
       deleteGoalContribution,
+      createReservation,
+      releaseReservation,
       updateLedgerPreferences,
       setPrivacyHideAmountsDefault,
       createCategory,
@@ -1140,6 +1153,7 @@ export function FinanceProvider({
       signInWithEmail: signInWithEmailAction,
       signUpWithEmail: signUpWithEmailAction,
       signInWithGoogle: signInWithGoogleAction,
+      completeAuthCallback: completeAuthCallbackAction,
       signOut: signOutAction,
       syncNow: runSyncCycle,
       claimLocalOfflineLedger,
@@ -1179,6 +1193,8 @@ export function FinanceProvider({
       deleteSavingsGoal,
       addGoalContribution,
       deleteGoalContribution,
+      createReservation,
+      releaseReservation,
       updateLedgerPreferences,
       setPrivacyHideAmountsDefault,
       createCategory,
@@ -1199,6 +1215,7 @@ export function FinanceProvider({
       signInWithEmailAction,
       signUpWithEmailAction,
       signInWithGoogleAction,
+      completeAuthCallbackAction,
       signOutAction,
       runSyncCycle,
       claimLocalOfflineLedger,

@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ArrowDown, ArrowLeftRight, Delete, X } from 'lucide-react-native';
@@ -70,6 +71,7 @@ function formatPlainInputFromMinor(
 }
 
 export function TransferScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const params = useLocalSearchParams<{
     fromAccountId?: string;
@@ -589,7 +591,9 @@ export function TransferScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -746,4 +750,5 @@ const styles = StyleSheet.create({
   keypadKeyPressed: {
     backgroundColor: colors.bg.surface3,
   },
-});
+  });
+}

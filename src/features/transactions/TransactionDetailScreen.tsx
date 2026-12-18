@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowLeft,
@@ -81,6 +82,7 @@ function tryParsePositiveMinor(text: string, currency: CurrencyCode): bigint | n
 }
 
 export function TransactionDetailScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const params = useLocalSearchParams<{ id?: string }>();
   const {
@@ -1107,7 +1109,9 @@ export function TransactionDetailScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -1434,4 +1438,5 @@ const styles = StyleSheet.create({
   dangerRowBtnPressed: {
     opacity: 0.8,
   },
-});
+  });
+}

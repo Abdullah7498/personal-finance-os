@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Line, Rect } from 'react-native-svg';
@@ -26,6 +27,7 @@ export function MonthlyTrendChart({
   privacyHidden,
   onSelectMonth,
 }: MonthlyTrendChartProps) {
+  const styles = useThemedStyles(createStyles);
   let maxMinor = 0n;
   for (const pt of points) {
     if (pt.totalIncome.amountMinor > maxMinor) {
@@ -141,7 +143,7 @@ export function MonthlyTrendChart({
                   width={barWidth}
                   height={expHeight}
                   rx={4}
-                  fill={colors.text.primary}
+                  fill={colors.semantic.expense}
                   opacity={isSelected || selectedMonthKey === null ? 0.85 : 0.42}
                 />
               ) : null}
@@ -160,7 +162,7 @@ export function MonthlyTrendChart({
               accessibilityLabel={`View ${formatMonthYearLabel(pt.monthKey)} analytics`}
               accessibilityState={{ selected: isSelected }}
               onPress={() => onSelectMonth(pt.monthKey)}
-              style={[styles.axisPill, isSelected ? styles.axisPillActive : undefined]}
+            style={[styles.axisPill, isSelected ? styles.axisPillActive : undefined]}
             >
               <Text variant="caption" tone={isSelected ? 'accent' : 'tertiary'}>
                 {formatMonthShortLabel(pt.monthKey)}
@@ -172,17 +174,17 @@ export function MonthlyTrendChart({
 
       <View style={styles.legendRow}>
         <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: colors.accent.primary }]} />
+          <View style={[styles.legendDot, { backgroundColor: colors.accent.action }]} />
           <Text variant="caption" tone="tertiary">
             Money in
           </Text>
         </View>
         <View style={styles.legendItem}>
           <View
-            style={[styles.legendDot, { backgroundColor: colors.text.primary, opacity: 0.85 }]}
+            style={[styles.legendDot, { backgroundColor: colors.semantic.expense }]}
           />
           <Text variant="caption" tone="tertiary">
-            Net spending
+            Money out
           </Text>
         </View>
       </View>
@@ -190,7 +192,9 @@ export function MonthlyTrendChart({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   container: {
     gap: spacing[2],
   },
@@ -228,4 +232,5 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: radii.pill,
   },
-});
+  });
+}

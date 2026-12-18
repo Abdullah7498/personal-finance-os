@@ -2,39 +2,48 @@ import type { ConfigContext, ExpoConfig } from 'expo/config';
 
 export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
-  name: 'Personal Finance OS',
+  name: 'Vaultline',
   slug: 'personal-finance-os',
-  version: '0.1.0',
+  version: '2.1.7',
   orientation: 'portrait',
   scheme: 'pfos',
-  userInterfaceStyle: 'dark',
-  backgroundColor: '#000000',
+  userInterfaceStyle: 'automatic',
+  backgroundColor: '#F2F5F4',
   icon: './assets/images/icon.png',
   ios: {
     bundleIdentifier: 'com.personalfinanceos.app',
     supportsTablet: false,
-    userInterfaceStyle: 'dark',
-    backgroundColor: '#000000',
+    userInterfaceStyle: 'automatic',
+    backgroundColor: '#F2F5F4',
   },
   android: {
     package: 'com.personalfinanceos.app',
-    userInterfaceStyle: 'dark',
-    backgroundColor: '#000000',
+    versionCode: 14,
+    userInterfaceStyle: 'automatic',
+    backgroundColor: '#F6F8FA',
     allowBackup: false,
     predictiveBackGestureEnabled: false,
     softwareKeyboardLayoutMode: 'resize',
     adaptiveIcon: {
-      backgroundColor: '#000000',
-      foregroundImage: './assets/images/adaptive-icon-foreground.png',
-      monochromeImage: './assets/images/adaptive-icon-monochrome.png',
+      backgroundColor: '#10242D',
+      foregroundImage: './assets/images/adaptive-vaultline-foreground.png',
+      monochromeImage: './assets/images/adaptive-vaultline-monochrome.png',
     },
   },
   plugins: [
     'expo-router',
+    'expo-notifications',
+    [
+      'expo-speech-recognition',
+      {
+        microphonePermission: 'Allow Vaultline to use your microphone for voice input.',
+        speechRecognitionPermission: 'Allow Vaultline to recognize your voice.',
+      },
+    ],
     [
       'expo-splash-screen',
       {
-        backgroundColor: '#000000',
+        backgroundColor: '#F2F5F4',
         image: './assets/images/splash-icon.png',
         imageWidth: 96,
       },
@@ -61,13 +70,12 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       'expo-image-picker',
       {
         photosPermission:
-          'Personal Finance OS accesses your photos only when you choose a receipt image to attach locally.',
+          'Vaultline accesses your photos only when you choose a receipt image to attach locally.',
         cameraPermission:
-          'Personal Finance OS uses the camera only when you capture a receipt photo for offline storage and on-device OCR.',
+          'Vaultline uses the camera only when you capture a receipt photo for offline storage and on-device OCR.',
       },
     ],
     './plugins/withAndroidBackupExclusion',
-    './plugins/withAndroidMlKitOcr',
     './plugins/withAndroidBalanceWidget',
     './plugins/withAndroidReleaseSigning',
   ],

@@ -18,6 +18,7 @@ import {
   type FxRate,
 } from '@/core/currency';
 import type { Uuid } from '@/core/ids';
+import { isValidIsoLocalDate } from '@/core/time';
 import { absBigInt, createMoney, type Money } from '@/core/money';
 import {
   deriveMonthlyBudgetSummary,
@@ -48,6 +49,8 @@ import {
 import {
   type DbIdentity,
   openEncryptedDatabase,
+  minorUnitsToSqliteInt,
+  sqliteIntToMinorUnits,
   type DatabaseFileInspector,
   type EncryptedDatabaseHandle,
   type RandomBytesSource,
@@ -59,6 +62,7 @@ import {
   BudgetRepository,
   CategoryRepository,
   createRepositoryContext,
+  tickPersistedHlc,
   LedgerRepository,
   OutboxRepository,
   ReceiptRepository,
@@ -143,8 +147,17 @@ export interface LocalDevicePreferences {
   readonly lastBackupFileName: string | null;
 }
 
+export interface MoneyReservation {
+  readonly id: Uuid;
+  readonly accountId: Uuid;
+  readonly name: string;
+  readonly amountMinor: bigint;
+  readonly remindOn: string | null;
+}
+
 export interface LedgerSnapshot {
   readonly ledger: LedgerRecord;
+  readonly reservations: readonly MoneyReservation[];
   /** Active (non-archived) accounts. */
   readonly accounts: readonly AccountWithBalance[];
   readonly assetAccounts: readonly AccountWithBalance[];
@@ -440,7 +453,12 @@ export class LocalFinanceRuntime {
   ledgerId: Uuid;
   private readonly nowMs: () => number;
 
-  constructor(db: EncryptedDatabaseHandle, ctx: RepositoryContext, nowMs: () => number) {
+  constructor(
+    db: EncryptedDatabaseHandle,
+    ctx: RepositoryContext,
+    nowMs: () => number,
+    seedCashAccount: boolean,
+  ) {
     this.db = db;
     this.ctx = ctx;
     this.nowMs = nowMs;
@@ -459,11 +477,12 @@ export class LocalFinanceRuntime {
 
     const ledger = this.ledgerRepo.bootstrapPersonalLedger();
     this.categoryRepo.seedDefaults(ledger.id);
+    this.categoryRepo.mergeLocalSeedDuplicates(ledger.id);
     this.ledgerId = ledger.id;
-    this.ensureDefaultCashAccount();
+    if (seedCashAccount) this.ensureDefaultCashAccount();
   }
 
-  private ensureDefaultCashAccount(): void {
+  ensureDefaultCashAccount(): void {
     const ledger = this.ledgerRepo.getById(this.ledgerId);
     if (!ledger) {
       return;
@@ -648,6 +667,7 @@ export class LocalFinanceRuntime {
 
     return Object.freeze({
       ledger,
+      reservations: this.listReservations(),
       accounts: Object.freeze(accounts),
       assetAccounts: Object.freeze(assetAccounts),
       liabilityAccounts: Object.freeze(liabilityAccounts),
@@ -744,6 +764,8 @@ export class LocalFinanceRuntime {
   }
 
   archiveAccount(accountId: Uuid): AccountRecord {
+    if (this.listReservations().some((r) => r.accountId === accountId))
+      throw new Error('Release this account’s reservations before archiving it.');
     return this.accountRepo.update(this.ledgerId, accountId, { archivedAt: this.nowMs() });
   }
 
@@ -751,7 +773,186 @@ export class LocalFinanceRuntime {
     return this.accountRepo.update(this.ledgerId, accountId, { archivedAt: null });
   }
 
+  private listReservations(): MoneyReservation[] {
+    return this.db.driver
+      .getAll<{
+        id: string;
+        account_id: string;
+        name: string;
+        amount_minor: number;
+        remind_on: string | null;
+      }>(
+        'SELECT id, account_id, name, amount_minor, remind_on FROM reservations WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY created_at;',
+        [this.ledgerId],
+      )
+      .map((row) => ({
+        id: row.id as Uuid,
+        accountId: row.account_id as Uuid,
+        name: row.name,
+        amountMinor: sqliteIntToMinorUnits(row.amount_minor),
+        remindOn: row.remind_on,
+      }));
+  }
+
+  createReservation(input: {
+    accountId: Uuid;
+    name: string;
+    amountMinor: bigint;
+    remindOn?: string | null;
+  }): void {
+    this.db.driver.withImmediateTransaction(() => {
+      const name = input.name.trim();
+      if (!name || name.length > 60 || input.amountMinor <= 0n)
+        throw new Error('Enter a name and a positive amount.');
+      if (input.remindOn && !isValidIsoLocalDate(input.remindOn)) {
+        throw new Error('Enter a valid reminder date as YYYY-MM-DD.');
+      }
+      const snapshot = this.getSnapshot();
+      const account = snapshot.accounts.find((item) => item.account.id === input.accountId);
+      if (
+        !account ||
+        !['cash', 'bank', 'mobile_wallet', 'savings'].includes(account.account.kind)
+      ) {
+        throw new Error('Choose an active cash, bank, wallet or savings account.');
+      }
+      const reserved = snapshot.reservations
+        .filter((r) => r.accountId === input.accountId)
+        .reduce((sum, r) => sum + r.amountMinor, 0n);
+      if (input.amountMinor > account.balance.totalBalance.amountMinor - reserved) {
+        throw new Error('This account does not have enough unreserved money.');
+      }
+      const id = this.ctx.nextUuid();
+      const now = this.nowMs();
+      this.db.driver.run(
+        'INSERT INTO reservations (id, ledger_id, account_id, name, amount_minor, remind_on, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?);',
+        [
+          id,
+          this.ledgerId,
+          input.accountId,
+          name,
+          minorUnitsToSqliteInt(input.amountMinor),
+          input.remindOn ?? null,
+          now,
+          now,
+        ],
+      );
+      this.enqueueReservation(id, 'upsert');
+    });
+  }
+
+  private enqueueReservation(id: Uuid, op: 'upsert' | 'delete'): void {
+    const row = this.db.driver.getFirst<{
+      id: string;
+      ledger_id: string;
+      account_id: string;
+      name: string;
+      amount_minor: number;
+      remind_on: string | null;
+      created_at: number;
+      updated_at: number;
+      deleted_at: number | null;
+      version: number;
+    }>('SELECT * FROM reservations WHERE id = ? AND ledger_id = ?;', [id, this.ledgerId]);
+    if (!row) return;
+    this.outboxRepo.enqueue({
+      scopeType: 'ledger',
+      scopeId: row.ledger_id,
+      entity: 'reservation',
+      entityId: id,
+      op,
+      baseVersion: row.version || null,
+      hlc: tickPersistedHlc(this.ctx),
+      changedFields:
+        op === 'delete' ? ['deleted_at'] : ['account_id', 'name', 'amount_minor', 'remind_on'],
+      payload: { ...row, amount_minor: String(row.amount_minor) },
+    });
+  }
+
+  // Existing device-only reservations are queued once when this ledger first syncs.
+  queueUnsyncedReservations(): void {
+    this.db.driver.withImmediateTransaction(() => {
+      const rows = this.db.driver.getAll<{ id: string }>(
+        `SELECT id FROM reservations r WHERE ledger_id = ? AND version = 0 AND deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o.entity = 'reservation' AND o.entity_id = r.id)`,
+        [this.ledgerId],
+      );
+      for (const row of rows) this.enqueueReservation(row.id as Uuid, 'upsert');
+    });
+  }
+
+  releaseReservation(id: Uuid): void {
+    this.db.driver.withImmediateTransaction(() => {
+      const now = this.nowMs();
+      this.db.driver.run(
+        'UPDATE reservations SET deleted_at = ?, updated_at = ? WHERE ledger_id = ? AND id = ? AND deleted_at IS NULL;',
+        [now, now, this.ledgerId, id],
+      );
+      this.enqueueReservation(id, 'delete');
+    });
+  }
+
+  private withReservationCheck<T>(operation: () => T): T {
+    if (this.listReservations().length === 0) return operation();
+    return this.db.driver.withImmediateTransaction(() => {
+      const before = this.getSnapshot();
+      const result = operation();
+      const after = this.getSnapshot();
+      const totals = new Map<Uuid, bigint>();
+      for (const r of before.reservations)
+        totals.set(r.accountId, (totals.get(r.accountId) ?? 0n) + r.amountMinor);
+      for (const [id, reserved] of totals) {
+        const previous =
+          before.accounts.find((a) => a.account.id === id)?.balance.totalBalance.amountMinor ?? 0n;
+        const current =
+          after.accounts.find((a) => a.account.id === id)?.balance.totalBalance.amountMinor ?? 0n;
+        if (current < reserved && current < previous)
+          throw new Error(
+            'This would spend money reserved for another purpose. Release the reservation first.',
+          );
+      }
+      return result;
+    });
+  }
+
   createCategorizedTransaction(params: CreateCategorizedTransactionParams): StoredTransaction {
+    return this.withReservationCheck(() => this.createCategorizedTransactionUnchecked(params));
+  }
+
+  createTransfer(
+    params: Parameters<LocalFinanceRuntime['createTransferUnchecked']>[0],
+  ): StoredTransaction {
+    return this.withReservationCheck(() => this.createTransferUnchecked(params));
+  }
+
+  updateTransactionDetails(
+    ...args: Parameters<LocalFinanceRuntime['updateTransactionDetailsUnchecked']>
+  ): StoredTransaction {
+    return this.withReservationCheck(() => this.updateTransactionDetailsUnchecked(...args));
+  }
+
+  voidTransaction(id: Uuid): StoredTransaction {
+    return this.withReservationCheck(() => this.voidTransactionUnchecked(id));
+  }
+
+  unvoidTransaction(id: Uuid): StoredTransaction {
+    return this.withReservationCheck(() => this.unvoidTransactionUnchecked(id));
+  }
+
+  deleteTransaction(id: Uuid): StoredTransaction {
+    return this.withReservationCheck(() => this.deleteTransactionUnchecked(id));
+  }
+
+  deleteTransactionAndReceipts(id: Uuid) {
+    return this.db.driver.withImmediateTransaction(() => {
+      const uris = this.detachReceiptsForTransaction(id);
+      const transaction = this.deleteTransaction(id);
+      return { transaction, uris };
+    });
+  }
+
+  private createCategorizedTransactionUnchecked(
+    params: CreateCategorizedTransactionParams,
+  ): StoredTransaction {
     const ledger = this.ledgerRepo.getById(this.ledgerId)!;
     if (params.amountMinorPositive <= 0n) {
       throw new RangeError('Amount must be greater than zero.');
@@ -874,7 +1075,7 @@ export class LocalFinanceRuntime {
     });
   }
 
-  createTransfer(params: {
+  private createTransferUnchecked(params: {
     readonly fromAccountId: Uuid;
     readonly toAccountId: Uuid;
     readonly outAmountMinorPositive: bigint;
@@ -951,7 +1152,7 @@ export class LocalFinanceRuntime {
     });
   }
 
-  updateTransactionDetails(
+  private updateTransactionDetailsUnchecked(
     transactionId: Uuid,
     patch: UpdateTransactionDetailsPatch,
   ): StoredTransaction {
@@ -1142,11 +1343,11 @@ export class LocalFinanceRuntime {
     );
   }
 
-  voidTransaction(transactionId: Uuid): StoredTransaction {
+  private voidTransactionUnchecked(transactionId: Uuid): StoredTransaction {
     return this.transactionRepo.void(this.ledgerId, transactionId);
   }
 
-  unvoidTransaction(transactionId: Uuid): StoredTransaction {
+  private unvoidTransactionUnchecked(transactionId: Uuid): StoredTransaction {
     return this.transactionRepo.update(
       this.ledgerId,
       transactionId,
@@ -1155,7 +1356,7 @@ export class LocalFinanceRuntime {
     );
   }
 
-  deleteTransaction(transactionId: Uuid): StoredTransaction {
+  private deleteTransactionUnchecked(transactionId: Uuid): StoredTransaction {
     return this.transactionRepo.softDelete(this.ledgerId, transactionId);
   }
 
@@ -1386,6 +1587,7 @@ export class LocalFinanceRuntime {
       this.db.driver.run('DELETE FROM transaction_lines;');
       this.db.driver.run('DELETE FROM transactions;');
       this.db.driver.run('DELETE FROM account_balance_cache;');
+      this.db.driver.run('DELETE FROM reservations;');
       this.db.driver.run('DELETE FROM accounts;');
       this.db.driver.run('DELETE FROM merchants;');
       this.db.driver.run('DELETE FROM tags;');
@@ -1717,7 +1919,7 @@ export async function openLocalFinanceRuntime(
     nowMs,
   });
 
-  return new LocalFinanceRuntime(db, ctx, nowMs);
+  return new LocalFinanceRuntime(db, ctx, nowMs, (options.identity?.mode ?? 'local') === 'local');
 }
 
 export type { AccountKind, TransactionType };

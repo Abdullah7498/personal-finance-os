@@ -4,10 +4,13 @@ import React from 'react';
 import { StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useTheme } from '@/ui/theme';
 import { colors, fontFamilies } from '@/ui/tokens';
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
+  const { resolvedTheme } = useTheme();
+  void resolvedTheme;
 
   return (
     <Tabs

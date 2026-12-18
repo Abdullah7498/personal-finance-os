@@ -1,3 +1,4 @@
+import { useThemedStyles } from '@/ui/theme';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import {
@@ -30,7 +31,7 @@ import type { Uuid } from '@/core/ids';
 import { createMoney, formatMoneyParts, parseMoneyInput } from '@/core/money';
 import { isValidIsoLocalDate } from '@/core/time';
 import { formatUtcDateToIso } from '@/data/localRuntime';
-import { suggestReceiptCategory } from '@/domain/receipts';
+import { suggestReceiptCategory, suggestReceiptDecimal } from '@/domain/receipts';
 import { useFinance } from '@/features/finance/FinanceProvider';
 import { ReceiptViewerModal } from '@/features/receipts/ReceiptViewerModal';
 import {
@@ -58,6 +59,7 @@ import { colors, layout, radii, spacing, typography } from '@/ui/tokens';
  *  - Cleans up staged app-private receipt image immediately if user discards or closes.
  */
 export function ReceiptScanScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const {
     snapshot,
@@ -77,6 +79,7 @@ export function ReceiptScanScreen() {
 
   // Draft transaction fields (never committed to SQLite until "Approve & Save")
   const [draftAmountInput, setDraftAmountInput] = useState('');
+  const [keptWholeAmount, setKeptWholeAmount] = useState(false);
   const [draftMerchant, setDraftMerchant] = useState('');
   const [draftDate, setDraftDate] = useState(todayIso);
   const [draftAccountId, setDraftAccountId] = useState<Uuid | null>(null);
@@ -168,20 +171,22 @@ export function ReceiptScanScreen() {
       setDraftCategoryId(
         (suggestedCat.categoryId as Uuid | null) ?? expenseCategories[0]?.id ?? null,
       );
-      setDraftAmountInput(parsed?.totalInputText ?? '');
+      const trustedTotal = parsed?.confidence.total === 'high' ? parsed.totalInputText : null;
+      setDraftAmountInput(trustedTotal ?? '');
+      setKeptWholeAmount(false);
       setDraftMerchant(parsed?.merchant ?? '');
       setDraftDate(parsed?.date ?? todayIso);
       setDraftNotes(parsed?.invoiceNo ? `Invoice ${parsed.invoiceNo}` : '');
 
-      // Open editor automatically only when total could not be detected so user can type it smoothly
-      const missingTotal = !parsed?.totalInputText;
+      // Unverified item prices must never be treated as the receipt total.
+      const missingTotal = !trustedTotal;
       setEditingDraft(missingTotal);
 
       if (result.staged.ocrNotice) {
         setStatusNotice(result.staged.ocrNotice);
       } else if (missingTotal) {
         setStatusNotice(
-          'Receipt attached, but total amount was blurry. Enter the amount below before approving.',
+          'No reliable total was found. Check the receipt and enter the grand total before approving.',
         );
       } else {
         setStatusNotice(null);
@@ -268,6 +273,11 @@ export function ReceiptScanScreen() {
       draftMoneyPreview = null;
     }
   }
+
+  const decimalSuggestion =
+    !keptWholeAmount && staged?.parsed?.totalInputText === draftAmountInput
+      ? suggestReceiptDecimal(draftAmountInput, staged.parsed.currency)
+      : null;
 
   const ocrConfidenceLabel = (() => {
     if (!staged) return null;
@@ -356,18 +366,17 @@ export function ReceiptScanScreen() {
               <ScanLine color={colors.accent.primary} size={28} strokeWidth={1.75} />
             </View>
             <Text variant="screenTitle" style={styles.centerText}>
-              Scan receipt offline
+              Add a receipt
             </Text>
             <Text variant="subhead" tone="secondary" style={styles.centerText}>
-              Extracts merchant, total, date, and category right on your device. Nothing is saved to
-              your ledger until you tap Approve & Save.
+              Take a photo or choose one from your gallery.
             </Text>
 
             {scanning ? (
               <View style={styles.scanningBox}>
                 <ActivityIndicator size="small" color={colors.accent.primary} />
                 <Text variant="bodyMedium" tone="accent">
-                  Running on-device OCR…
+                  Reading receipt…
                 </Text>
               </View>
             ) : (
@@ -403,7 +412,7 @@ export function ReceiptScanScreen() {
             )}
 
             <Text variant="caption" tone="tertiary" style={styles.centerText}>
-              100% offline · Free on-device OCR · Zero cloud upload
+              Review before saving.
             </Text>
           </Surface>
         ) : (
@@ -498,6 +507,28 @@ export function ReceiptScanScreen() {
                 )}
               </View>
 
+              {decimalSuggestion && (
+                <View style={styles.warningBox}>
+                  <AlertTriangle color={colors.semantic.warning} size={16} />
+                  <View style={styles.fieldGroup}>
+                    <Text tone="warning" variant="caption">
+                      Check the decimal point. Did the receipt mean {decimalSuggestion}?
+                    </Text>
+                    <View style={styles.rescanRow}>
+                      <Pressable
+                        style={styles.miniPill}
+                        onPress={() => setDraftAmountInput(decimalSuggestion)}
+                      >
+                        <Text variant="caption">Use {decimalSuggestion}</Text>
+                      </Pressable>
+                      <Pressable style={styles.miniPill} onPress={() => setKeptWholeAmount(true)}>
+                        <Text variant="caption">Keep {draftAmountInput}</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              )}
+
               <Divider insetLeft={spacing[4]} />
 
               <View style={styles.draftRow}>
@@ -544,6 +575,25 @@ export function ReceiptScanScreen() {
             {editingDraft ? (
               <Surface level="surface1" radius="md" padding={4} style={styles.editorCard}>
                 <Text variant="sectionTitle">Edit draft details</Text>
+
+                {!draftAmountInput && staged.parsed?.confidence.total === 'medium' && staged.parsed.totalInputText && (
+                  <View style={styles.warningBox}>
+                    <AlertTriangle color={colors.semantic.warning} size={15} />
+                    <View style={styles.fieldGroup}>
+                      <Text tone="warning" variant="caption">The detected total is uncertain. Check it against the receipt.</Text>
+                      <View style={styles.rescanRow}>
+                        <Pressable style={styles.miniPill} onPress={() => setDraftAmountInput(staged.parsed!.totalInputText!)} >
+                          <Text variant="caption">Use {staged.parsed.totalInputText}</Text>
+                        </Pressable>
+                        {suggestReceiptDecimal(staged.parsed.totalInputText, staged.parsed.currency) && (
+                          <Pressable style={styles.miniPill} onPress={() => setDraftAmountInput(suggestReceiptDecimal(staged.parsed!.totalInputText, staged.parsed!.currency)!)} >
+                            <Text variant="caption">Use {suggestReceiptDecimal(staged.parsed.totalInputText, staged.parsed.currency)}</Text>
+                          </Pressable>
+                        )}
+                      </View>
+                    </View>
+                  </View>
+                )}
 
                 <View style={styles.fieldGroup}>
                   <Text variant="caption" tone="secondary">
@@ -763,261 +813,268 @@ export function ReceiptScanScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[2],
-    gap: spacing[3],
-  },
-  headerTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  closeBtn: {
-    width: layout.minTouchTarget,
-    height: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  closeBtnPressed: {
-    backgroundColor: colors.bg.surface3,
-  },
-  emptyWrap: {
-    flex: 1,
-    padding: spacing[4],
-    justifyContent: 'center',
-  },
-  emptyCard: {
-    gap: spacing[3],
-  },
-  scrollContent: {
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[2],
-    paddingBottom: spacing[8],
-    gap: spacing[4],
-  },
-  errorBanner: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.semantic.danger,
-  },
-  captureCard: {
-    alignItems: 'center',
-    gap: spacing[4],
-    marginTop: spacing[4],
-  },
-  captureIconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  centerText: {
-    textAlign: 'center',
-  },
-  scanningBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[3],
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-  },
-  captureButtons: {
-    width: '100%',
-    gap: spacing[3],
-  },
-  primaryActionBtn: {
-    minHeight: 52,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[2],
-  },
-  primaryActionBtnPressed: {
-    opacity: 0.85,
-  },
-  primaryActionLabel: {
-    color: colors.bg.canvas,
-    fontWeight: '600',
-  },
-  secondaryActionBtn: {
-    minHeight: 50,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[2],
-  },
-  secondaryActionBtnPressed: {
-    backgroundColor: colors.bg.surface3,
-  },
-  previewCard: {
-    gap: spacing[3],
-  },
-  previewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-  },
-  thumbImage: {
-    width: 72,
-    height: 96,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-  },
-  previewInfo: {
-    flex: 1,
-    gap: spacing[1],
-  },
-  confidenceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1],
-  },
-  rescanRow: {
-    flexDirection: 'row',
-    gap: spacing[2],
-    marginTop: spacing[1],
-  },
-  miniPill: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: 5,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface2,
-  },
-  warningBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-    padding: spacing[3],
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.semantic.warning,
-  },
-  warningText: {
-    flex: 1,
-  },
-  draftCard: {
-    overflow: 'hidden',
-  },
-  draftHero: {
-    alignItems: 'center',
-    paddingVertical: spacing[4],
-    paddingHorizontal: spacing[4],
-    gap: spacing[1],
-  },
-  draftRow: {
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[3],
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: spacing[4],
-  },
-  draftValue: {
-    flex: 1,
-    textAlign: 'right',
-  },
-  editorCard: {
-    gap: spacing[3],
-  },
-  fieldGroup: {
-    gap: spacing[2],
-  },
-  textInput: {
-    minHeight: layout.minTouchTarget,
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing[3],
-    ...typography.body,
-    color: colors.text.primary,
-  },
-  chipRow: {
-    gap: spacing[2],
-  },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  chip: {
-    minHeight: 36,
-    paddingHorizontal: spacing[3],
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface2,
-    justifyContent: 'center',
-  },
-  chipActive: {
-    backgroundColor: colors.accent.subtle,
-  },
-  ocrSurface: {
-    gap: spacing[2],
-  },
-  ocrToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  ocrRawText: {
-    paddingTop: spacing[1],
-  },
-  footerActions: {
-    gap: spacing[3],
-  },
-  approveBtn: {
-    minHeight: 54,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[2],
-  },
-  approveBtnDisabled: {
-    opacity: 0.6,
-  },
-  secondaryActionsRow: {
-    flexDirection: 'row',
-    gap: spacing[2],
-  },
-  editHalfBtn: {
-    flex: 1,
-    minHeight: 48,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[2],
-  },
-  discardHalfBtn: {
-    flex: 1,
-    minHeight: 48,
-    borderRadius: radii.pill,
-    backgroundColor: colors.semantic.dangerSubtle,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[2],
-  },
-  discardHalfBtnPressed: {
-    opacity: 0.8,
-  },
-});
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+    },
+    topBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing[4],
+      paddingVertical: spacing[2],
+      gap: spacing[3],
+    },
+    headerTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    closeBtn: {
+      width: layout.minTouchTarget,
+      height: layout.minTouchTarget,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    closeBtnPressed: {
+      backgroundColor: colors.bg.surface3,
+    },
+    emptyWrap: {
+      flex: 1,
+      padding: spacing[4],
+      justifyContent: 'center',
+    },
+    emptyCard: {
+      gap: spacing[3],
+    },
+    scrollContent: {
+      paddingHorizontal: spacing[4],
+      paddingTop: spacing[2],
+      paddingBottom: spacing[8],
+      gap: spacing[4],
+    },
+    errorBanner: {
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.semantic.danger,
+    },
+    captureCard: {
+      alignItems: 'center',
+      gap: spacing[4],
+      marginTop: spacing[4],
+    },
+    captureIconCircle: {
+      width: 64,
+      height: 64,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    centerText: {
+      textAlign: 'center',
+    },
+    scanningBox: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+      paddingHorizontal: spacing[4],
+      paddingVertical: spacing[3],
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+    },
+    captureButtons: {
+      width: '100%',
+      gap: spacing[3],
+    },
+    primaryActionBtn: {
+      minHeight: 52,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.action,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+    },
+    primaryActionBtnPressed: {
+      opacity: 0.85,
+    },
+    primaryActionLabel: {
+      color: colors.text.onAccent,
+      fontWeight: '600',
+    },
+    secondaryActionBtn: {
+      minHeight: 50,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface2,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+    },
+    secondaryActionBtnPressed: {
+      backgroundColor: colors.bg.surface3,
+    },
+    previewCard: {
+      gap: spacing[3],
+    },
+    previewRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[3],
+    },
+    thumbImage: {
+      width: 72,
+      height: 96,
+      borderRadius: radii.sm,
+      backgroundColor: colors.bg.surface2,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+    },
+    previewInfo: {
+      flex: 1,
+      gap: spacing[1],
+    },
+    confidenceRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[1],
+    },
+    rescanRow: {
+      flexDirection: 'row',
+      gap: spacing[2],
+      marginTop: spacing[1],
+    },
+    miniPill: {
+      paddingHorizontal: spacing[3],
+      paddingVertical: 5,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface2,
+    },
+    warningBox: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing[2],
+      padding: spacing[3],
+      borderRadius: radii.sm,
+      backgroundColor: colors.semantic.warningSubtle,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.semantic.warning,
+    },
+    warningText: {
+      flex: 1,
+    },
+    draftCard: {
+      overflow: 'hidden',
+    },
+    draftHero: {
+      alignItems: 'center',
+      paddingVertical: spacing[4],
+      paddingHorizontal: spacing[4],
+      gap: spacing[1],
+    },
+    draftRow: {
+      paddingHorizontal: spacing[4],
+      paddingVertical: spacing[3],
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: spacing[4],
+    },
+    draftValue: {
+      flex: 1,
+      textAlign: 'right',
+    },
+    editorCard: {
+      gap: spacing[3],
+    },
+    fieldGroup: {
+      gap: spacing[2],
+    },
+    textInput: {
+      minHeight: layout.minTouchTarget,
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.sm,
+      paddingHorizontal: spacing[3],
+      ...typography.body,
+      color: colors.text.primary,
+    },
+    chipRow: {
+      gap: spacing[2],
+    },
+    chipWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing[2],
+    },
+    chip: {
+      minHeight: 36,
+      paddingHorizontal: spacing[3],
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface2,
+      justifyContent: 'center',
+    },
+    chipActive: {
+      backgroundColor: colors.accent.subtle,
+    },
+    ocrSurface: {
+      gap: spacing[2],
+    },
+    ocrToggleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    ocrRawText: {
+      paddingTop: spacing[1],
+    },
+    footerActions: {
+      gap: spacing[3],
+    },
+    approveBtn: {
+      minHeight: 54,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.action,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+    },
+    approveBtnDisabled: {
+      opacity: 0.6,
+    },
+    secondaryActionsRow: {
+      flexDirection: 'row',
+      gap: spacing[2],
+    },
+    editHalfBtn: {
+      flex: 1,
+      minHeight: 48,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+    },
+    discardHalfBtn: {
+      flex: 1,
+      minHeight: 48,
+      borderRadius: radii.pill,
+      backgroundColor: colors.semantic.dangerSubtle,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+    },
+    discardHalfBtnPressed: {
+      opacity: 0.8,
+    },
+  });
+}

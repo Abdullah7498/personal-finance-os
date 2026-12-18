@@ -1,3 +1,4 @@
+import { useThemedStyles } from '@/ui/theme';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
@@ -114,6 +115,7 @@ function appendKeypadChar(current: string, key: string, maxFractionDigits: numbe
 }
 
 export function AddTransactionScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
   const [softKeyboardOpen, setSoftKeyboardOpen] = useState(false);
 
@@ -403,7 +405,7 @@ export function AddTransactionScreen() {
       if (result.staged.ocrNotice) {
         setReceiptBanner(result.staged.ocrNotice);
       } else if (hasAnyReceiptSuggestion(result.staged.parsed)) {
-        setReceiptBanner('OCR suggestions ready — review and apply below before saving.');
+        setReceiptBanner('Receipt details found. Review before saving.');
       }
       void Haptics.selectionAsync();
     } finally {
@@ -425,7 +427,7 @@ export function AddTransactionScreen() {
     const parsed = stagedReceipt?.parsed;
     if (!parsed) return;
 
-    if (field === 'amount' && parsed.totalInputText) {
+    if (field === 'amount' && parsed.confidence.total === 'high' && parsed.totalInputText) {
       const nextVal = parsed.totalInputText;
       if (amountEditedByUser && amountInput.trim().length > 0 && amountInput.trim() !== nextVal) {
         Alert.alert(
@@ -501,7 +503,7 @@ export function AddTransactionScreen() {
 
     const conflicts: string[] = [];
     if (
-      parsed.totalInputText &&
+      parsed.confidence.total === 'high' && parsed.totalInputText &&
       amountEditedByUser &&
       amountInput.trim().length > 0 &&
       amountInput.trim() !== parsed.totalInputText
@@ -521,7 +523,7 @@ export function AddTransactionScreen() {
     }
 
     const applyUntouchedOnly = () => {
-      if (parsed.totalInputText && (!amountEditedByUser || amountInput.trim().length === 0)) {
+      if (parsed.confidence.total === 'high' && parsed.totalInputText && (!amountEditedByUser || amountInput.trim().length === 0)) {
         setAmountInput(parsed.totalInputText);
         setAmountEditedByUser(false);
       }
@@ -538,7 +540,7 @@ export function AddTransactionScreen() {
     };
 
     const applyAllIncludingOverwrite = () => {
-      if (parsed.totalInputText) {
+      if (parsed.confidence.total === 'high' && parsed.totalInputText) {
         setAmountInput(parsed.totalInputText);
         setAmountEditedByUser(false);
       }
@@ -550,7 +552,7 @@ export function AddTransactionScreen() {
         setLocalDate(parsed.date);
         setDateEditedByUser(false);
       }
-      setReceiptBanner('All receipt suggestions applied — review before saving.');
+      setReceiptBanner('Receipt details applied. Review before saving.');
       void Haptics.selectionAsync();
     };
 
@@ -696,7 +698,7 @@ export function AddTransactionScreen() {
   const parsedSuggestion = stagedReceipt?.parsed ?? null;
   const suggestionHasData = hasAnyReceiptSuggestion(parsedSuggestion);
   const suggestedTotalFormatted =
-    parsedSuggestion?.totalMinor !== null && parsedSuggestion?.totalMinor !== undefined
+    parsedSuggestion?.confidence.total === 'high' && parsedSuggestion.totalMinor !== null
       ? formatMoney(createMoney(parsedSuggestion.totalMinor, parsedSuggestion.currency))
       : null;
 
@@ -789,7 +791,7 @@ export function AddTransactionScreen() {
           </Surface>
         ) : null}
 
-        {/* Offline Receipt Capture & On-Device OCR Auto-Fill (Expense / Income) */}
+        {/* Optional receipt attachment */}
         {mode !== 'transfer' ? (
           <Surface level="surface1" radius="md" padding={3} style={styles.receiptCard}>
             {!stagedReceipt ? (
@@ -797,19 +799,13 @@ export function AddTransactionScreen() {
                 <View style={styles.receiptMetaCol}>
                   <View style={styles.receiptHeaderRow}>
                     <ReceiptText color={colors.accent.primary} size={16} strokeWidth={1.75} />
-                    <Text variant="bodyMedium">Receipt & offline OCR</Text>
+                    <Text variant="bodyMedium">Receipt</Text>
                   </View>
-                  <Text variant="caption" tone="tertiary">
-                    Stored privately on device · On-device text scan
-                  </Text>
                 </View>
 
                 {scanningReceipt ? (
                   <View style={styles.scanningBadge}>
                     <ActivityIndicator size="small" color={colors.accent.primary} />
-                    <Text variant="caption" tone="accent">
-                      Scanning…
-                    </Text>
                   </View>
                 ) : (
                   <View style={styles.receiptActionsRow}>
@@ -823,9 +819,6 @@ export function AddTransactionScreen() {
                       ]}
                     >
                       <Camera color={colors.accent.primary} size={14} strokeWidth={2} />
-                      <Text variant="caption" tone="accent">
-                        Camera
-                      </Text>
                     </Pressable>
                     <Pressable
                       accessibilityRole="button"
@@ -837,9 +830,6 @@ export function AddTransactionScreen() {
                       ]}
                     >
                       <ImageIcon color={colors.text.primary} size={14} strokeWidth={2} />
-                      <Text variant="caption" tone="primary">
-                        Gallery
-                      </Text>
                     </Pressable>
                   </View>
                 )}
@@ -861,13 +851,8 @@ export function AddTransactionScreen() {
 
                   <View style={styles.stagedInfoCol}>
                     <Text variant="bodyMedium">Receipt attached</Text>
-                    <Text variant="caption" tone="secondary">
-                      {formatReceiptFileSize(stagedReceipt.byteSize)} ·{' '}
-                      {stagedReceipt.ocrStatus === 'done'
-                        ? 'Scanned on device'
-                        : stagedReceipt.ocrStatus === 'skipped'
-                          ? 'Manual entry'
-                          : 'Scan unavailable'}
+                    <Text variant="caption" tone="secondary" numberOfLines={1}>
+                      {formatReceiptFileSize(stagedReceipt.byteSize)} · Saved on device
                     </Text>
                     <View style={styles.stagedBtnRow}>
                       <Pressable
@@ -997,7 +982,12 @@ export function AddTransactionScreen() {
             )}
 
             {receiptBanner ? (
-              <Text variant="caption" tone="secondary" style={styles.receiptBannerText}>
+              <Text
+                variant="caption"
+                tone="secondary"
+                style={styles.receiptBannerText}
+                numberOfLines={2}
+              >
                 {receiptBanner}
               </Text>
             ) : null}
@@ -1474,407 +1464,410 @@ export function AddTransactionScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[2],
-    gap: spacing[3],
-  },
-  segmentTrack: {
-    flex: 1,
-    flexDirection: 'row',
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.pill,
-    padding: 4,
-  },
-  segmentBtn: {
-    flex: 1,
-    minHeight: 38,
-    borderRadius: radii.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  segmentBtnActive: {
-    backgroundColor: colors.bg.surface3,
-  },
-  closeBtn: {
-    width: layout.minTouchTarget,
-    height: layout.minTouchTarget,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  closeBtnPressed: {
-    backgroundColor: colors.bg.surface3,
-  },
-  emptyWrap: {
-    flex: 1,
-    padding: spacing[4],
-    justifyContent: 'center',
-  },
-  emptyCard: {
-    gap: spacing[3],
-  },
-  scrollContent: {
-    paddingHorizontal: spacing[4],
-    paddingBottom: spacing[4],
-    gap: spacing[3],
-  },
-  amountDisplayWrap: {
-    alignItems: 'center',
-    paddingVertical: spacing[2],
-    gap: spacing[1],
-  },
-  amountText: {
-    textAlign: 'center',
-  },
-  splitTotalInputRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'center',
-    gap: spacing[2],
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[1],
-    borderRadius: radii.md,
-    backgroundColor: colors.bg.surface1,
-    minWidth: 180,
-  },
-  splitTotalInput: {
-    ...typography.balanceHero,
-    color: colors.text.primary,
-    minWidth: 96,
-    textAlign: 'center',
-    paddingVertical: 2,
-  },
-  splitToggleCard: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-  },
-  splitToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[3],
-  },
-  splitToggleTextCol: {
-    flex: 1,
-    gap: 2,
-  },
-  splitCard: {
-    gap: spacing[3],
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-  },
-  splitHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-  },
-  splitStatusCol: {
-    flex: 1,
-    gap: 2,
-  },
-  splitStatusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: spacing[3],
-    paddingVertical: 5,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface2,
-  },
-  splitStatusMatched: {
-    backgroundColor: colors.accent.subtle,
-  },
-  splitStatusDanger: {
-    backgroundColor: colors.semantic.dangerSubtle,
-  },
-  splitToolsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  splitLegsList: {
-    gap: spacing[2],
-  },
-  splitLegBox: {
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.sm,
-    padding: spacing[3],
-    gap: spacing[2],
-  },
-  splitLegTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-  },
-  splitLegTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  splitLegActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  legChip: {
-    minHeight: 32,
-    paddingHorizontal: spacing[3],
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface3,
-    justifyContent: 'center',
-  },
-  legChipUsedElsewhere: {
-    opacity: 0.55,
-  },
-  legAmountInputWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    backgroundColor: colors.bg.surface1,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing[3],
-    minHeight: 42,
-  },
-  legAmountInput: {
-    flex: 1,
-    ...typography.bodyMedium,
-    color: colors.text.primary,
-    paddingVertical: 6,
-  },
-  addLegBtn: {
-    minHeight: 38,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[2],
-  },
-  splitFooterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-  },
-  errorBanner: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.semantic.danger,
-  },
-  receiptCard: {
-    gap: spacing[2],
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-  },
-  receiptEmptyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-    flexWrap: 'wrap',
-  },
-  receiptMetaCol: {
-    flex: 1,
-    minWidth: 140,
-    gap: 2,
-  },
-  receiptHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  receiptActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  receiptActionPill: {
-    minHeight: 34,
-    paddingHorizontal: spacing[3],
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1],
-  },
-  receiptActionPillPressed: {
-    backgroundColor: colors.bg.surface3,
-  },
-  scanningBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1],
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.subtle,
-  },
-  stagedWrap: {
-    gap: spacing[3],
-  },
-  stagedTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-  },
-  stagedThumb: {
-    width: 56,
-    height: 72,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-  },
-  stagedInfoCol: {
-    flex: 1,
-    gap: spacing[1],
-  },
-  stagedBtnRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    marginTop: 2,
-  },
-  inlineChipBtn: {
-    paddingHorizontal: spacing[2],
-    paddingVertical: 4,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface2,
-  },
-  inlineDangerChipBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: spacing[2],
-    paddingVertical: 4,
-    borderRadius: radii.pill,
-    backgroundColor: colors.semantic.dangerSubtle,
-  },
-  suggestionBox: {
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.sm,
-    padding: spacing[3],
-    gap: spacing[2],
-  },
-  suggestionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-  },
-  suggestionTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1],
-  },
-  applyAllBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: spacing[3],
-    paddingVertical: 5,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
-  },
-  applyAllBtnPressed: {
-    opacity: 0.85,
-  },
-  applyAllText: {
-    color: colors.bg.canvas,
-    fontWeight: '600',
-  },
-  suggestionChipsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  suggestionChip: {
-    maxWidth: '100%',
-    paddingHorizontal: spacing[3],
-    paddingVertical: 6,
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface3,
-  },
-  suggestionChipApplied: {
-    backgroundColor: colors.accent.subtle,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.accent.primary,
-  },
-  receiptBannerText: {
-    paddingTop: 2,
-  },
-  pickerGroup: {
-    gap: spacing[2],
-  },
-  chipRow: {
-    gap: spacing[2],
-  },
-  chip: {
-    minHeight: 36,
-    paddingHorizontal: spacing[3],
-    borderRadius: radii.pill,
-    backgroundColor: colors.bg.surface1,
-    justifyContent: 'center',
-  },
-  chipActive: {
-    backgroundColor: colors.accent.subtle,
-  },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  dateInput: {
-    flex: 1,
-    minHeight: 36,
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing[3],
-    ...typography.caption,
-    color: colors.text.primary,
-  },
-  textInput: {
-    minHeight: layout.minTouchTarget - 4,
-    backgroundColor: colors.bg.surface2,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing[3],
-    ...typography.body,
-    color: colors.text.primary,
-  },
-  keypadArea: {
-    backgroundColor: colors.bg.surface1,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border.hairline,
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[3],
-    paddingBottom: spacing[3],
-    gap: spacing[3],
-  },
-  keypadGrid: {
-    gap: spacing[2],
-  },
-  keypadRow: {
-    flexDirection: 'row',
-    gap: spacing[2],
-  },
-  keypadKey: {
-    flex: 1,
-    minHeight: 48,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  keypadKeyPressed: {
-    backgroundColor: colors.bg.surface3,
-  },
-});
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: colors.bg.canvas,
+    },
+    topBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing[4],
+      paddingVertical: spacing[2],
+      gap: spacing[3],
+    },
+    segmentTrack: {
+      flex: 1,
+      flexDirection: 'row',
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.pill,
+      padding: 4,
+    },
+    segmentBtn: {
+      flex: 1,
+      minHeight: 38,
+      borderRadius: radii.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    segmentBtnActive: {
+      backgroundColor: colors.bg.surface3,
+    },
+    closeBtn: {
+      width: layout.minTouchTarget,
+      height: layout.minTouchTarget,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    closeBtnPressed: {
+      backgroundColor: colors.bg.surface3,
+    },
+    emptyWrap: {
+      flex: 1,
+      padding: spacing[4],
+      justifyContent: 'center',
+    },
+    emptyCard: {
+      gap: spacing[3],
+    },
+    scrollContent: {
+      paddingHorizontal: spacing[4],
+      paddingBottom: spacing[4],
+      gap: spacing[3],
+    },
+    amountDisplayWrap: {
+      alignItems: 'center',
+      paddingVertical: spacing[2],
+      gap: spacing[1],
+    },
+    amountText: {
+      textAlign: 'center',
+    },
+    splitTotalInputRow: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      justifyContent: 'center',
+      gap: spacing[2],
+      paddingHorizontal: spacing[4],
+      paddingVertical: spacing[1],
+      borderRadius: radii.md,
+      backgroundColor: colors.bg.surface1,
+      minWidth: 180,
+    },
+    splitTotalInput: {
+      ...typography.balanceHero,
+      color: colors.text.primary,
+      minWidth: 96,
+      textAlign: 'center',
+      paddingVertical: 2,
+    },
+    splitToggleCard: {
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+    },
+    splitToggleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[3],
+    },
+    splitToggleTextCol: {
+      flex: 1,
+      gap: 2,
+    },
+    splitCard: {
+      gap: spacing[3],
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+    },
+    splitHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[2],
+    },
+    splitStatusCol: {
+      flex: 1,
+      gap: 2,
+    },
+    splitStatusPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: spacing[3],
+      paddingVertical: 5,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface2,
+    },
+    splitStatusMatched: {
+      backgroundColor: colors.accent.subtle,
+    },
+    splitStatusDanger: {
+      backgroundColor: colors.semantic.dangerSubtle,
+    },
+    splitToolsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    splitLegsList: {
+      gap: spacing[2],
+    },
+    splitLegBox: {
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.sm,
+      padding: spacing[3],
+      gap: spacing[2],
+    },
+    splitLegTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[2],
+    },
+    splitLegTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    splitLegActionsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    legChip: {
+      minHeight: 32,
+      paddingHorizontal: spacing[3],
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface3,
+      justifyContent: 'center',
+    },
+    legChipUsedElsewhere: {
+      opacity: 0.55,
+    },
+    legAmountInputWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+      backgroundColor: colors.bg.surface1,
+      borderRadius: radii.sm,
+      paddingHorizontal: spacing[3],
+      minHeight: 42,
+    },
+    legAmountInput: {
+      flex: 1,
+      ...typography.bodyMedium,
+      color: colors.text.primary,
+      paddingVertical: 6,
+    },
+    addLegBtn: {
+      minHeight: 38,
+      borderRadius: radii.sm,
+      backgroundColor: colors.bg.surface2,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing[2],
+    },
+    splitFooterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[2],
+    },
+    errorBanner: {
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.semantic.danger,
+    },
+    receiptCard: {
+      gap: spacing[2],
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+    },
+    receiptEmptyRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[2],
+      flexWrap: 'wrap',
+    },
+    receiptMetaCol: {
+      flex: 1,
+      minWidth: 140,
+      gap: 2,
+    },
+    receiptHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    receiptActionsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    receiptActionPill: {
+      width: 40,
+      minHeight: 34,
+      height: 40,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    receiptActionPillPressed: {
+      backgroundColor: colors.bg.surface3,
+    },
+    scanningBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+      paddingHorizontal: spacing[3],
+      paddingVertical: spacing[1],
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.subtle,
+    },
+    stagedWrap: {
+      gap: spacing[3],
+    },
+    stagedTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[3],
+    },
+    stagedThumb: {
+      width: 56,
+      height: 72,
+      borderRadius: radii.sm,
+      backgroundColor: colors.bg.surface2,
+    },
+    stagedInfoCol: {
+      flex: 1,
+      gap: spacing[1],
+    },
+    stagedBtnRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+      marginTop: 2,
+    },
+    inlineChipBtn: {
+      paddingHorizontal: spacing[2],
+      paddingVertical: 4,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface2,
+    },
+    inlineDangerChipBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: spacing[2],
+      paddingVertical: 4,
+      borderRadius: radii.pill,
+      backgroundColor: colors.semantic.dangerSubtle,
+    },
+    suggestionBox: {
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.sm,
+      padding: spacing[3],
+      gap: spacing[2],
+    },
+    suggestionHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing[2],
+    },
+    suggestionTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[1],
+    },
+    applyAllBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: spacing[3],
+      paddingVertical: 5,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accent.action,
+    },
+    applyAllBtnPressed: {
+      opacity: 0.85,
+    },
+    applyAllText: {
+      color: colors.bg.canvas,
+      fontWeight: '600',
+    },
+    suggestionChipsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing[2],
+    },
+    suggestionChip: {
+      maxWidth: '100%',
+      paddingHorizontal: spacing[3],
+      paddingVertical: 6,
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface3,
+    },
+    suggestionChipApplied: {
+      backgroundColor: colors.accent.subtle,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.accent.primary,
+    },
+    receiptBannerText: {
+      paddingTop: 2,
+    },
+    pickerGroup: {
+      gap: spacing[2],
+    },
+    chipRow: {
+      gap: spacing[2],
+    },
+    chip: {
+      minHeight: 36,
+      paddingHorizontal: spacing[3],
+      borderRadius: radii.pill,
+      backgroundColor: colors.bg.surface1,
+      justifyContent: 'center',
+    },
+    chipActive: {
+      backgroundColor: colors.accent.subtle,
+    },
+    metaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing[2],
+    },
+    dateInput: {
+      flex: 1,
+      minHeight: 36,
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.sm,
+      paddingHorizontal: spacing[3],
+      ...typography.caption,
+      color: colors.text.primary,
+    },
+    textInput: {
+      minHeight: layout.minTouchTarget - 4,
+      backgroundColor: colors.bg.surface2,
+      borderRadius: radii.sm,
+      paddingHorizontal: spacing[3],
+      ...typography.body,
+      color: colors.text.primary,
+    },
+    keypadArea: {
+      backgroundColor: colors.bg.surface1,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border.hairline,
+      paddingHorizontal: spacing[4],
+      paddingTop: spacing[3],
+      paddingBottom: spacing[3],
+      gap: spacing[3],
+    },
+    keypadGrid: {
+      gap: spacing[2],
+    },
+    keypadRow: {
+      flexDirection: 'row',
+      gap: spacing[2],
+    },
+    keypadKey: {
+      flex: 1,
+      minHeight: 48,
+      borderRadius: radii.sm,
+      backgroundColor: colors.bg.surface2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    keypadKeyPressed: {
+      backgroundColor: colors.bg.surface3,
+    },
+  });
+}

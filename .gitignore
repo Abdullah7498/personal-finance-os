@@ -8,6 +8,7 @@ web-build/
 expo-env.d.ts
 /android
 /ios
+/modules/*/android/build/
 
 # Environment & secrets (never commit local secrets)
 .env
@@ -51,6 +52,8 @@ Thumbs.db
 # Local Gradle / Metro caches
 .gradle/
 .metro-health-check*
+modules/*/android/build/
+modules/*/android/.gradle/
 
 # Supabase CLI local metadata & temp state
 supabase/.temp/

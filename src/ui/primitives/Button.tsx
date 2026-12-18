@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 
 import { Text, type TextTone } from '@/ui/primitives/Text';
+import { useThemedStyles } from '@/ui/theme';
 import { colors, layout, radii, spacing } from '@/ui/tokens';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -39,6 +40,8 @@ export function Button({
   style,
   ...rest
 }: ButtonProps) {
+  const styles = useThemedStyles(createStyles);
+  const pressedStyles = useThemedStyles(createPressedStyles);
   const handlePress = (event: GestureResponderEvent) => {
     if (haptic && !disabled) {
       void Haptics.selectionAsync();
@@ -69,49 +72,55 @@ export function Button({
   );
 }
 
-const styles = StyleSheet.create({
-  base: {
-    minHeight: layout.minTouchTarget,
-    minWidth: layout.minTouchTarget,
-    paddingHorizontal: spacing[5],
-    paddingVertical: spacing[3],
-    borderRadius: radii.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fullWidth: {
-    width: '100%',
-  },
-  primary: {
-    backgroundColor: colors.accent.primary,
-  },
-  secondary: {
-    backgroundColor: colors.bg.surface2,
-  },
-  ghost: {
-    backgroundColor: 'transparent',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.hairline,
-  },
-  danger: {
-    backgroundColor: colors.semantic.dangerSubtle,
-  },
-  disabled: {
-    opacity: 0.5,
-  },
-});
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    base: {
+      minHeight: layout.minTouchTarget,
+      minWidth: layout.minTouchTarget,
+      paddingHorizontal: spacing[5],
+      paddingVertical: spacing[3],
+      borderRadius: radii.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    fullWidth: {
+      width: '100%',
+    },
+    primary: {
+      backgroundColor: colors.accent.action,
+    },
+    secondary: {
+      backgroundColor: colors.bg.surface2,
+    },
+    ghost: {
+      backgroundColor: 'transparent',
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border.hairline,
+    },
+    danger: {
+      backgroundColor: colors.semantic.dangerSubtle,
+    },
+    disabled: {
+      opacity: 0.5,
+    },
+  });
+}
 
-const pressedStyles = StyleSheet.create({
-  primary: {
-    backgroundColor: colors.accent.pressed,
-  },
-  secondary: {
-    backgroundColor: colors.bg.surface3,
-  },
-  ghost: {
-    backgroundColor: colors.bg.surface2,
-  },
-  danger: {
-    opacity: 0.8,
-  },
-});
+function createPressedStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
+    primary: {
+      backgroundColor: colors.accent.actionPressed,
+    },
+    secondary: {
+      backgroundColor: colors.bg.surface3,
+    },
+    ghost: {
+      backgroundColor: colors.bg.surface2,
+    },
+    danger: {
+      opacity: 0.8,
+    },
+  });
+}

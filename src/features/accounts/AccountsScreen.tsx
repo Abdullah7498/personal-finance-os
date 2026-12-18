@@ -1,3 +1,4 @@
+import { useThemedStyles } from "@/ui/theme";
 import { useRouter } from 'expo-router';
 import {
   Archive,
@@ -10,7 +11,7 @@ import {
   Plus,
 } from 'lucide-react-native';
 import React, { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { createMoney, formatMoneyParts } from '@/core/money';
@@ -31,8 +32,9 @@ function utilizationColor(pct: number, isOverLimit: boolean): string {
 }
 
 export function AccountsScreen() {
+  const styles = useThemedStyles(createStyles);
   const router = useRouter();
-  const { status, snapshot, privacyHidden, togglePrivacy, loadDemoData } = useFinance();
+  const { status, snapshot, privacyHidden, togglePrivacy, loadDemoData, archiveAccount } = useFinance();
   const [archivedExpanded, setArchivedExpanded] = useState(false);
 
   if (status === 'loading' || !snapshot) {
@@ -51,6 +53,15 @@ export function AccountsScreen() {
   const liabilitiesDisplay = formatMoneyForDisplay(snapshot.totalLiabilities);
   const hasAnyAccounts = snapshot.accounts.length > 0 || snapshot.archivedAccounts.length > 0;
   const canTransfer = snapshot.accounts.length >= 2;
+  const emptyDuplicates = snapshot.accounts.filter(({ account, balance }) =>
+    balance.totalBalance.amountMinor === 0n &&
+    snapshot.accounts.some(({ account: other }) =>
+      other.id !== account.id && other.name.trim().toLowerCase() === account.name.trim().toLowerCase() &&
+      other.kind === account.kind && other.currency === account.currency) &&
+    !snapshot.transactions.some((tx) => tx.aggregate.lines.some((line) => line.accountId === account.id)) &&
+    !snapshot.savingsGoals.some((goal) => goal.linkedAccountId === account.id) &&
+    !snapshot.reservations.some((reservation) => reservation.accountId === account.id),
+  );
 
   const renderAssetRow = (item: AccountWithBalance, isLast: boolean, archived = false) => {
     const { account, balance, reportingBalance } = item;
@@ -308,7 +319,24 @@ export function AccountsScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {/* Net worth hero floating directly on pure #000000 AMOLED canvas */}
+        {emptyDuplicates.length > 0 && (
+          <Surface level="surface1" radius="md" padding={4}>
+            <Text variant="bodyMedium">Possible duplicate accounts</Text>
+            <Text variant="subhead" tone="secondary">These matching accounts have no recorded activity. Review before archiving.</Text>
+            {emptyDuplicates.map(({ account }) => (
+              <Button key={account.id} variant="ghost"
+                label={`Archive ${account.name} · ${new Date(account.createdAt).toLocaleDateString()}`}
+                onPress={() => Alert.alert('Archive empty account?', 'This hides the account and can be undone from Archived accounts.', [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Archive', onPress: () => {
+                    try { archiveAccount(account.id); }
+                    catch (error) { Alert.alert('Could not archive', error instanceof Error ? error.message : 'Try again.'); }
+                  } },
+                ])} />
+            ))}
+          </Surface>
+        )}
+        {/* Net worth leads the account overview */}
         <View style={styles.heroBlock}>
           <Text variant="subhead" tone="secondary">
             Net worth
@@ -485,7 +513,9 @@ export function AccountsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg.canvas,
@@ -525,12 +555,12 @@ const styles = StyleSheet.create({
     width: layout.minTouchTarget,
     height: layout.minTouchTarget,
     borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.accent.action,
     alignItems: 'center',
     justifyContent: 'center',
   },
   addIconBtnPressed: {
-    backgroundColor: colors.accent.pressed,
+    backgroundColor: colors.accent.actionPressed,
   },
   scrollContent: {
     paddingHorizontal: spacing[4],
@@ -563,14 +593,14 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: layout.minTouchTarget,
     borderRadius: radii.pill,
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.accent.action,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
   },
   primaryPillPressed: {
-    backgroundColor: colors.accent.pressed,
+    backgroundColor: colors.accent.actionPressed,
   },
   pillDisabled: {
     backgroundColor: colors.bg.surface1,
@@ -699,4 +729,5 @@ const styles = StyleSheet.create({
     gap: spacing[2],
     marginTop: spacing[1],
   },
-});
+  });
+}

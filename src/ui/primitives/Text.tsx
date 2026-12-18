@@ -16,19 +16,21 @@ export type TextTone =
   | 'warning'
   | 'danger';
 
-const TONE_COLOR: Record<TextTone, string> = {
-  primary: colors.text.primary,
-  secondary: colors.text.secondary,
-  tertiary: colors.text.tertiary,
-  disabled: colors.text.disabled,
-  accent: colors.accent.primary,
-  onAccent: colors.text.onAccent,
-  income: colors.semantic.income,
-  expense: colors.semantic.expense,
-  transfer: colors.semantic.transfer,
-  warning: colors.semantic.warning,
-  danger: colors.semantic.danger,
-};
+function toneColor(tone: TextTone): string {
+  switch (tone) {
+    case 'primary': return colors.text.primary;
+    case 'secondary': return colors.text.secondary;
+    case 'tertiary': return colors.text.tertiary;
+    case 'disabled': return colors.text.disabled;
+    case 'accent': return colors.accent.primary;
+    case 'onAccent': return colors.text.onAccent;
+    case 'income': return colors.semantic.income;
+    case 'expense': return colors.semantic.expense;
+    case 'transfer': return colors.semantic.transfer;
+    case 'warning': return colors.semantic.warning;
+    case 'danger': return colors.semantic.danger;
+  }
+}
 
 export interface TextProps extends RNTextProps {
   variant?: TypographyRole;
@@ -49,7 +51,7 @@ export function Text({
       maxFontSizeMultiplier={maxFontSizeMultiplier}
       style={[
         typography[variant],
-        { color: TONE_COLOR[tone] },
+        { color: toneColor(tone), flexShrink: 1 },
         align ? { textAlign: align } : undefined,
         style,
       ]}

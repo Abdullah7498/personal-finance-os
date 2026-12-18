@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, View, type PressableProps } from 'react-native';
 
 import { Divider } from '@/ui/primitives/Divider';
 import { Text } from '@/ui/primitives/Text';
+import { useThemedStyles } from '@/ui/theme';
 import { colors, layout, radii, spacing } from '@/ui/tokens';
 
 export interface ListRowProps extends Omit<PressableProps, 'children' | 'style'> {
@@ -22,6 +23,7 @@ export function ListRow({
   onPress,
   ...rest
 }: ListRowProps) {
+  const styles = useThemedStyles(createStyles);
   const content = (
     <View style={styles.row}>
       {leading ? <View style={styles.leading}>{leading}</View> : null}
@@ -58,7 +60,9 @@ export function ListRow({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(isDark: boolean) {
+  void isDark;
+  return StyleSheet.create({
   row: {
     minHeight: layout.minTouchTarget + 8,
     paddingHorizontal: spacing[4],
@@ -86,4 +90,5 @@ const styles = StyleSheet.create({
   pressed: {
     backgroundColor: colors.bg.surface2,
   },
-});
+  });
+}

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { assertUuid } from '@/core/ids';
 import { openLocalFinanceRuntime, type OpenLocalFinanceRuntimeOptions } from '@/data/localRuntime';
 import {
+  completeOAuthCallback,
   createSecureStoreStorage,
   fetchAuthProviderCapabilities,
   signInWithEmail,
@@ -55,6 +56,20 @@ function makeTempDbInfra() {
 }
 
 describe('M5-B Auth storage, capabilities, multi-user SQLCipher isolation & local claim', () => {
+  it('exchanges a verification code and reports expired or missing codes', async () => {
+    const exchangeCodeForSession = jest.fn(async () => ({
+      data: { session: null, user: null },
+      error: { message: 'Code expired' },
+    }));
+    const client = { auth: { exchangeCodeForSession } } as never;
+    const missing = await completeOAuthCallback('pfos://auth/callback', client);
+    expect(missing.ok).toBe(false);
+    expect(exchangeCodeForSession).not.toHaveBeenCalled();
+    const expired = await completeOAuthCallback('pfos://auth/callback?code=test-code', client);
+    expect(exchangeCodeForSession).toHaveBeenCalledWith('test-code');
+    expect(expired).toEqual({ ok: false, errorMessage: 'Code expired' });
+  });
+
   it('chunks large sessions in SecureStore and cleans tail chunks on shrink', async () => {
     const store = makeInMemorySecureStore();
     const adapter = createSecureStoreStorage(store);
@@ -183,8 +198,8 @@ describe('M5-B Auth storage, capabilities, multi-user SQLCipher isolation & loca
         ...baseOptions,
         identity: { mode: 'user', userId: userA },
       });
-      expect(userARt.getSnapshot().accounts).toHaveLength(1);
-      expect(userARt.getSnapshot().accounts[0]?.account.name).toBe('Cash Wallet');
+      // Signed-in databases wait for cloud sync before creating a default wallet.
+      expect(userARt.getSnapshot().accounts).toHaveLength(0);
 
       await claimLocalLedgerIntoRuntime({
         localRuntimeOptions: baseOptions,
@@ -196,13 +211,12 @@ describe('M5-B Auth storage, capabilities, multi-user SQLCipher isolation & loca
       expect(userARt.outboxRepo.countPending()).toBeGreaterThanOrEqual(5);
       userARt.close();
 
-      // 3. Sign in as User B -> completely isolated DB with only default Cash Wallet, zero leakage from User A or local
+      // 3. Sign in as User B -> completely isolated DB, zero leakage from User A or local
       const userBRt = await openLocalFinanceRuntime({
         ...baseOptions,
         identity: { mode: 'user', userId: userB },
       });
-      expect(userBRt.getSnapshot().accounts).toHaveLength(1);
-      expect(userBRt.getSnapshot().accounts[0]?.account.name).toBe('Cash Wallet');
+      expect(userBRt.getSnapshot().accounts).toHaveLength(0);
       expect(userBRt.getSnapshot().transactions).toHaveLength(0);
       userBRt.close();
 
